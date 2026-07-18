@@ -343,7 +343,7 @@ export async function getCurrencyVolume(currencyConfig, fromBlock, toBlock, inte
                 volumeArray.push({
                     height: item.height,
                     blocktime: item.blocktime,
-                    volume: volume
+                    volume: volume * nativeCurrencyBasePrice
                 });
             }
             if (item.totalvolume) {
