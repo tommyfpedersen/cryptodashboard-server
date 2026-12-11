@@ -22,6 +22,7 @@ import { getThreeFoldNodeArray } from './components/threefold/threefold.js';
 import { calculateStakingRewards, calculateUserMiningRewards, calculateUserStakingRewards } from './components/verus/pbaas/pbaasUtils.js';
 
 import { getAddressBalance } from './components/verus/currencies/currenciesUtils.js';
+import { shortenHash, shortenAddress, isCopyableAddress, isFeePoolAddress } from './utils/stringUtil.js';
 
 /* dashboard */
 app.get('/', async (req, res) => {
@@ -407,6 +408,24 @@ hbs.registerHelper('toJson', function (object) {
 
 hbs.registerHelper('cleanId', function (str) {
   return str.replace(" ","-").replace(".","-");
+});
+
+hbs.registerHelper('shortHash', shortenHash);
+hbs.registerHelper('shortAddress', shortenAddress);
+hbs.registerHelper('isCopyableAddress', isCopyableAddress);
+hbs.registerHelper('isFeePoolAddress', isFeePoolAddress);
+
+hbs.registerHelper('toFixedZero', function (num, precision) {
+  // For mempool info card: display 0 as "0" instead of "0.00000000"
+  if (typeof num !== 'number' || isNaN(num)) {
+    return num;
+  }
+  
+  if (num === 0) {
+    return "0";
+  }
+  
+  return parseFloat(num.toFixed(precision)).toLocaleString();
 });
 
 

@@ -1,93 +1,78 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-export async function getMiningInfo(rpcBaseUrl) {
-    try {
-        const getmininginfoResponse = await fetch(rpcBaseUrl + "mining/getmininginfo")
-        const getmininginfoResult = await getmininginfoResponse.json();
-        const getmininginfo = getmininginfoResult.result;
-        return getmininginfo;
-    } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
-        return null;
+export async function getDetailedHealth(rpcBaseUrl) {
+    const url = new URL('health/all/detailed', rpcBaseUrl.endsWith('/') ? rpcBaseUrl : `${rpcBaseUrl}/`);
+    const response = await fetch(url);
+    if (!response.ok) {
+        throw new Error(`Detailed health check failed: HTTP ${response.status}`);
     }
+    const payload = await response.json();
+    if (!payload?.networks || typeof payload.networks !== 'object' || Array.isArray(payload.networks) || payload.error != null) {
+        throw new Error('Detailed health check returned invalid network data');
+    }
+    return payload.networks;
 }
 
-export async function getCoinSupply(rpcBaseUrl, block) {
-    try {
-        const getcoinsupplyResponse = await fetch(rpcBaseUrl+  "blockchain/coinsupply/" + block);
-        const getcoinsupplyResult = await getcoinsupplyResponse.json();
-        const getcoinsupply = getcoinsupplyResult.result;
-        return getcoinsupply;
-    } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
-        return null;
-    }
+export async function getMiningInfo(rpcBaseUrl, networkId) {
+    return getRpcResult(rpcBaseUrl, networkId, 'mining/getmininginfo');
 }
 
-export async function getBlockSubsidy(rpcBaseUrl, block) {
-    try {
-        const getblocksubsidyResponse = await fetch(rpcBaseUrl+ "mining/getblocksubsidy/" + block);
-        const getblocksubsidyResult = await getblocksubsidyResponse.json();
-        const getblocksubsidy = getblocksubsidyResult.result;
-        return getblocksubsidy;
-    } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
-        return null;
-    }
+export async function getCoinSupply(rpcBaseUrl, networkId, block) {
+    return getRpcResult(rpcBaseUrl, networkId, `blockchain/coinsupply/${block}`);
 }
 
-export async function getBlock(rpcBaseUrl, block) {
-    try {
-        const getblockResponse = await fetch(rpcBaseUrl+ "blockchain/getblock/" + block);
-        const getblockResult = await getblockResponse.json();
-        const getblock = getblockResult.result;
-        return getblock;
-    } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
-        return null;
-    }
+export async function getBlockSubsidy(rpcBaseUrl, networkId, block) {
+    return getRpcResult(rpcBaseUrl, networkId, `mining/getblocksubsidy/${block}`);
 }
 
-export async function getPeerInfo(rpcBaseUrl) {
-    try {
-        const getpeerinfoResponse = await fetch(rpcBaseUrl+ "network/getpeerinfo/");
-        const getpeerinfoResult = await getpeerinfoResponse.json();
-        const getpeerinfo = getpeerinfoResult.result;
-        return getpeerinfo;
-    } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
-        return null;
-    }
+export async function getBlock(rpcBaseUrl, networkId, block) {
+    return getRpcResult(rpcBaseUrl, networkId, `blockchain/getblock/${block}`);
 }
-export async function getCurrencyState(rpcBaseUrl, currencyName, blockstart, blockend, blockintervals, converttocurrency) {
 
-    try {
-        const getcurrencystateResponse = await fetch(rpcBaseUrl+ "multichain/getcurrencystate/"+currencyName+"/"+blockstart+"/"+blockend+"/"+blockintervals+"/"+converttocurrency+"/");
-        const getcurrencystateResult = await getcurrencystateResponse.json();
-        const getcurrencystate = getcurrencystateResult.result;
-        return getcurrencystate;
-    } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
-        return null;
-    }
+export async function getPeerInfo(rpcBaseUrl, networkId) {
+    return getRpcResult(rpcBaseUrl, networkId, 'network/getpeerinfo/');
 }
-export async function getCurrency(rpcBaseUrl, currencyName) {
 
+export async function getCurrencyState(rpcBaseUrl, networkId, currencyName, blockstart, blockend, blockintervals, converttocurrency) {
+    return getRpcResult(rpcBaseUrl, networkId, `multichain/getcurrencystate/${currencyName}/${blockstart}/${blockend}/${blockintervals}/${converttocurrency}/`);
+}
+
+export async function getCurrency(rpcBaseUrl, networkId, currencyName) {
+    return getRpcResult(rpcBaseUrl, networkId, `multichain/getcurrency/${currencyName}`);
+}
+
+export async function getMempoolInfo(rpcBaseUrl, networkId) {
+    return getRpcResult(rpcBaseUrl, networkId, 'blockchain/getmempoolinfo');
+}
+
+export async function getBlockHash(rpcBaseUrl, networkId, blockHeight) {
+    return getRpcResult(rpcBaseUrl, networkId, `blockchain/getblockhash/${blockHeight}`);
+}
+
+export async function getBlockData(rpcBaseUrl, networkId, blockHashOrHeight) {
+    return getRpcResult(rpcBaseUrl, networkId, `blockchain/getblock/${blockHashOrHeight}`);
+}
+
+async function getRpcResult(rpcBaseUrl, networkId, endpoint) {
     try {
-        const getcurrencyResponse = await fetch(rpcBaseUrl+ "multichain/getcurrency/"+currencyName);
-        const getcurrencyResult = await getcurrencyResponse.json();
-        const getcurrency = getcurrencyResult.result;
-        return getcurrency;
+        const response = await fetch(`${rpcBaseUrl}${networkId}/${endpoint}`);
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+        const payload = await response.json();
+        if (payload?.error != null) {
+            const rpcError = payload.error;
+            const message = typeof rpcError === 'string' ? rpcError : rpcError.message || 'RPC error';
+            const code = rpcError.code != null ? ` (code ${rpcError.code})` : '';
+            throw new Error(`${message}${code}`);
+        }
+        if (payload?.message === 'fetch failed' || payload?.result == null) {
+            throw new Error(payload?.message || 'RPC response has no result');
+        }
+        return payload.result;
     } catch (error) {
-        // Handle the error here
-        // console.log("Error fetching mining info:", error);
+        console.warn(`RPC request failed for ${networkId}/${endpoint}:`, error.message);
         return null;
     }
 }

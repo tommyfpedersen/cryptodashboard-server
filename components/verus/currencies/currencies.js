@@ -3,18 +3,20 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 import { getCurrenciesConfig } from './currenciesConfig.js';
-import { getMiningInfo, getCurrencyState } from "../api/api.js";
+import { getMiningInfo, getCurrencyState, getCurrency } from "../api/api.js";
 import { getPbaasConfig } from '../pbaas/pbaasConfig.js';
 import { getCurrenciesInfo } from './currenciesInfo.js';
+import { checkAllNetworksStatus } from '../pbaas/networkStatus.js';
 
 
 
 
-export async function getAllCurrenciesFromBaskets(coingeckoPriceArray) {
-    const currenciesConfig = getCurrenciesConfig();
+export async function getAllCurrenciesFromBaskets(coingeckoPriceArray, checkedNetworkStatus) {
+    const networkStatus = checkedNetworkStatus ?? await checkAllNetworksStatus(getPbaasConfig());
+    const currenciesConfig = getCurrenciesConfig().filter((config) => networkStatus[config.blockchain] === true);
     
 
-    const vrscBasePrice = await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vETH", 0);
+    const vrscBasePrice = await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vETH", 0, currenciesConfig);
 
     //TODO make dynamic
     // calculate native currency price for each blockchain
@@ -22,22 +24,22 @@ export async function getAllCurrenciesFromBaskets(coingeckoPriceArray) {
         {
             currencyName: "vrsc",
             nativeCurrencyId: "i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV",
-            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vETH", 0)
+            price: vrscBasePrice
         },
         {
             currencyName: "varrr",
             nativeCurrencyId: "iExBJfZYK7KREDpuhj6PzZBzqMAKaFg7d2",
-            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vARRR", vrscBasePrice)
+            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vARRR", vrscBasePrice, currenciesConfig)
         },
         {
             currencyName: "vdex",
             nativeCurrencyId: "iHog9UCTrn95qpUBFCZ7kKz7qWdMA8MQ6N",
-            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vDEX", vrscBasePrice)
+            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.vDEX", vrscBasePrice, currenciesConfig)
         },
         {
             currencyName: "chips",
             nativeCurrencyId: "iJ3WZocnjG9ufv7GKUA4LijQno5gTMb7tP",
-            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.CHIPS", vrscBasePrice)
+            price: await getNativeCurrencyBasePrice(coingeckoPriceArray, "Bridge.CHIPS", vrscBasePrice, currenciesConfig)
         },
 
     ];
@@ -61,7 +63,7 @@ export async function getAllCurrenciesFromBaskets(coingeckoPriceArray) {
         })
 
         /* Get latest block */
-        const miningInfo = await getMiningInfo(currenciesConfig[i].rpcBaseUrl);
+        const miningInfo = await getMiningInfo(currenciesConfig[i].rpcBaseUrl, currenciesConfig[i].networkId);
 
         if (miningInfo) {
             const currentBlock = miningInfo.blocks;
@@ -86,12 +88,11 @@ export async function getAllCurrenciesFromBaskets(coingeckoPriceArray) {
     return currencyArray;
 }
 
-export async function getNativeCurrencyBasePrice(coingeckoPriceArray, baseCurrencyName, vrscBasePrice) {
-    const currenciesConfig = getCurrenciesConfig();
+export async function getNativeCurrencyBasePrice(coingeckoPriceArray, baseCurrencyName, vrscBasePrice, currenciesConfig = getCurrenciesConfig()) {
     let currencyConfig = currenciesConfig.find(item => item.currencyName === baseCurrencyName);
     let nativeCurrencyBasketPrice = 0;
 
-    if (currencyConfig) {
+    if (currencyConfig && currencyConfig.rpcBaseUrl) {
         let currencyReserves = await getCurrencyReserves(currencyConfig, coingeckoPriceArray, "5", vrscBasePrice);
         nativeCurrencyBasketPrice = currencyReserves.nativeCurrencyBasketPrice;
     }
@@ -120,18 +121,40 @@ export async function getCurrencyReserves(currencyConfig, coingeckoPriceArray, n
 
     const currenciesInfo = getCurrenciesInfo();
 
-    //console.log(currencyName, currencyScale)
-
     let result = {};
 
-    const miningInfo = await getMiningInfo(rpcBaseUrl);
-    // console.log(miningInfoResponse)
-    // const miningInfoResult = await miningInfoResponse.json();
-    // const miningInfo = miningInfoResult.result;
+    // Guard against undefined rpcBaseUrl
+    if (!rpcBaseUrl) {
+        console.warn(`Warning: No RPC URL configured for currency ${currencyName}`);
+        return {
+            basketCurrencyArray: [],
+            nativeCurrencyBasketPrice: 0,
+            nativeCurrencyBasePrice: 0,
+            nativeCurrencyName: blockchain,
+            basketReserveValueNativeCurrency: 0,
+            basketReserveValueNativeCurrencyUSD: 0,
+            basketValueAnchorCurrencyUSD: 0,
+            anchorCurrencyName: anchorCurrencyName,
+            currencyName: currencyName,
+            currencyId: "",
+            currencySupply: 0,
+            currencyPriceUSD: 0,
+            currencyPriceNative: 0,
+            currencyStartBlock: 0,
+            currencyInPreconversion: false,
+            currencyIcon: currencyIcon,
+            currencyNote: currencyNote,
+        };
+    }
 
-    const getcurrencyResponse = await fetch(rpcBaseUrl + "multichain/getcurrency/" + currencyName);
-    const getcurrencyResult = await getcurrencyResponse.json();
-    const getcurrency = getcurrencyResult.result;
+    const miningInfo = await getMiningInfo(rpcBaseUrl, currencyConfig.networkId);
+
+    let getcurrency = null;
+    try {
+        getcurrency = await getCurrency(rpcBaseUrl, currencyConfig.networkId, currencyName);
+    } catch (error) {
+        console.error("Error fetching currency:", currencyName, error);
+    }
 
     let basketCurrencyArray = [];
 
@@ -148,7 +171,7 @@ export async function getCurrencyReserves(currencyConfig, coingeckoPriceArray, n
     let anchorCurrencyFromCoingeckoPriceArray = coingeckoPriceArray.find(item => item.currencyId === anchorCurrencyId)?.price || 0;
     let secondaryAnchorCurrencyFromCoingeckoPriceArray = coingeckoPriceArray.find(item => item.currencyId === secondaryAnchorCurrencyId)?.price || 0;
 
-    let currencySupply = getcurrency.bestcurrencystate.supply;
+    let currencySupply = getcurrency ? getcurrency.bestcurrencystate.supply : 0;
 
     if (miningInfo && getcurrency) {
         currencyStartBlock = getcurrency.startblock;
@@ -330,12 +353,13 @@ export async function getCurrencyVolume(currencyConfig, fromBlock, toBlock, inte
     let volumeArray = [];
 
     let rpcBaseUrl = currencyConfig.rpcBaseUrl;
+    let networkId = currencyConfig.networkId;
     let currencyName = currencyConfig.currencyName;
     let converttocurrency = currencyConfig.blockchain;
 
-    const currencyState = await getCurrencyState(rpcBaseUrl, currencyName, fromBlock, toBlock, interval, converttocurrency);
+    const currencyState = await getCurrencyState(rpcBaseUrl, networkId, currencyName, fromBlock, toBlock, interval, converttocurrency);
 
-    if (currencyState.length > 0) {
+    if (currencyState && currencyState.length > 0) {
         currencyState.map((item) => {
 
             if (item.conversiondata) {
@@ -343,7 +367,7 @@ export async function getCurrencyVolume(currencyConfig, fromBlock, toBlock, inte
                 volumeArray.push({
                     height: item.height,
                     blocktime: item.blocktime,
-                    volume: volume
+                    volume: volume * nativeCurrencyBasePrice
                 });
             }
             if (item.totalvolume) {

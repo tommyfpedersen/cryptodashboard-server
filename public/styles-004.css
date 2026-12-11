@@ -56,7 +56,7 @@ body {
     cursor: pointer;
 }
 .light-mode-icon{
-    width: 20px; 
+    width: 20px;
     padding: 5px;
     border: 1px solid lightgray;
     border-radius: 3px;
@@ -64,7 +64,7 @@ body {
 }
 
 .dark-mode-icon{
-    width: 20px; 
+    width: 20px;
     padding: 5px;
     fill: #ccc;
 }
@@ -94,6 +94,7 @@ body {
 }
 
 .side-menu {
+    display: block;
     position: absolute;
     /* overflow: hidden; */
     width: 320px;
@@ -483,6 +484,259 @@ input[type="reset"] {
 
 a {
     color: #444
+}
+
+/* Latest Blocks Card Styling */
+.block-row {
+    flex-direction: column;
+    align-items: stretch;
+    /* border-bottom: 1px solid #ccc; */
+    padding: 12px 0;
+}
+
+.block-row:last-child {
+    border-bottom: none;
+}
+
+.block-row-top {
+    display: grid;
+    grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 4fr);
+    align-items: center;
+    gap: 8px;
+    /* margin-bottom: 6px; */
+    /* font-weight: bold; */
+}
+
+.block-row-top .card-row-item {
+    white-space: nowrap;
+}
+
+.block-tx-count {
+    font-size: 12px;
+}
+
+.block-row-top .card-row-item:last-child {
+    justify-self: end;
+}
+
+.block-hash {
+    display: flex;
+    align-items: center;
+    justify-content: end;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: monospace;
+    font-size: 12px;
+}
+.block-hash-left {
+    display: flex;
+    align-items: center;
+    justify-content: start;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: monospace;
+    font-size: 12px;
+}
+
+.block-copy-button {
+    display: flex;
+    flex-shrink: 0;
+    padding: 2px;
+    border: none;
+}
+
+.block-copy-button .copied-icon,
+.block-copy-button.copied .copy-icon {
+    display: none;
+}
+
+.block-copy-button.copied .copied-icon {
+    display: block;
+}
+
+.block-copy-status {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
+.block-row-bottom {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    /* grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr) minmax(0, 4fr); */
+    gap: 8px;
+    font-size: 12px;
+    padding: 4px 0;
+}
+
+.block-detail {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.block-total-value {
+    text-align: right;
+}
+
+.block-label {
+    font-weight: 600;
+    color: #666;
+    min-width: 35px;
+    font-size: 14px;
+}
+
+.block-value {
+    color: inherit;
+    overflow-wrap: anywhere;
+    /* font-family: monospace; */
+    font-size: 14px;
+}
+
+.block-value-small {
+    color: inherit;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+}
+
+.transaction-row {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 12px 0 12px 0;
+}
+
+.transaction-row-top,
+.transaction-row-middle {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    margin-bottom: 4px;
+}
+
+.transaction-value {
+    justify-self: end;
+    text-align: right;
+    border: 1px solid #ccc;
+    border-radius: 10px;
+    padding: 3px 5px;
+}
+
+.transaction-row-top .block-hash {
+    justify-content: flex-start;
+}
+
+.transaction-time {
+    grid-column: 1 / -1;
+    justify-self: center;
+    text-align: center;
+    padding: 12px 0 10px 0;
+    font-size: 12px;
+}
+
+.transaction-row-middle {
+    align-items: baseline;
+}
+
+.transaction-block {
+    text-align: right;
+}
+
+.transaction-row-middle .block-hash {
+    justify-self: start;
+    justify-content: flex-start;
+}
+
+.transaction-addresses {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    /* gap: 4px; */
+    margin-top: 6px;
+    margin-bottom: 8px;
+    border: 1px solid #ccc;
+    border-radius: 10px;
+    padding: 5px 5px;
+}
+
+.transaction-direction {
+    justify-self: center;
+}
+
+.transaction-address,
+.transaction-value {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.transaction-address {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-family: monospace;
+    font-size: 12px;
+}
+
+.transaction-address > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.transaction-address-values {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    white-space: nowrap;
+}
+
+.transaction-address-value {
+    flex-shrink: 0;
+    text-align: right;
+    white-space: nowrap;
+}
+
+.transaction-address[hidden] {
+    display: none;
+}
+
+.transaction-list-row[hidden],
+.block-list-row[hidden] {
+    display: none;
+}
+
+.activity-list-controls {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.activity-list-toggle,
+.transaction-address-toggle {
+    background-color: #3165d4;
+    color: white;
+    border-color: #3165d4;
+    padding: 4px 8px;
+    font-size: 11px;
+}
+
+.transaction-address-toggle {
+    align-self: center;
 }
 
 @keyframes fadeIn {

@@ -1,5 +1,14 @@
+export function findPbaasItem(blockchain, mainRenderData) {
+    const item = mainRenderData.pbaasList.find((entry) => entry.blockchain === blockchain);
+    if (!item) {
+        console.warn(`Skipping user input for ${blockchain}: network data is unavailable.`);
+    }
+    return item;
+}
+
 export function calculateUserStakingRewards(blockchain, mainRenderData, stakingAmount) {
-    let pbaasItem = mainRenderData.pbaasList.filter((item) => { return item.blockchain === blockchain })[0];
+    let pbaasItem = findPbaasItem(blockchain, mainRenderData);
+    if (!pbaasItem) return;
     let circulatingSupply = parseFloat(pbaasItem.circulatingSupply.replace(/,/g, ''));
     let stakingSupply = parseFloat(pbaasItem.stakingSupply.replace(/,/g, ''));
     let calculateStakingResult = calculateStakingRewards(pbaasItem.blocktime, pbaasItem.blockReward, circulatingSupply, stakingSupply, stakingAmount, pbaasItem.nativePrice);
@@ -45,7 +54,8 @@ export function calculateStakingRewards(blocktime, blockReward, totalSupply, sta
 }
 
 export function calculateUserMiningRewards(blockchain, mainRenderData, miningHashInput) {
-    let pbaasItem = mainRenderData.pbaasList.filter((item) => { return item.blockchain === blockchain })[0];
+    let pbaasItem = findPbaasItem(blockchain, mainRenderData);
+    if (!pbaasItem) return;
     let networkHashrate = parseInt(pbaasItem.networkHashrate.replace(/,/g, '')) * 1000000000;
     let calculateMiningResult = calculateMiningRewards(pbaasItem.blocktime, pbaasItem.blockReward, networkHashrate, miningHashInput, pbaasItem.nativePrice);
     pbaasItem.miningHash = calculateMiningResult.miningHash;
@@ -133,7 +143,11 @@ export function getDailyEarningsPerGHArray(pbaasList) {
     const resultArray = [];
 
     pbaasList.forEach((item) => {
-        let dailyEarningsPerGH = parseFloat(item.blockRewardUSD.replace(/,/g, '') + item.feeRewardUSD.replace(/,/g, '')) / parseFloat(item.networkHashrate.replace(/,/g, '')) * (24 * (3600 / item.blocktime) / 2);
+        let dailyEarningsPerGH = 0;
+        // Only calculate if we have valid data
+        if (item.blocktime > 0 && item.networkHashrate && parseFloat(item.networkHashrate.replace(/,/g, '')) > 0) {
+            dailyEarningsPerGH = parseFloat(item.blockRewardUSD.replace(/,/g, '') + item.feeRewardUSD.replace(/,/g, '')) / parseFloat(item.networkHashrate.replace(/,/g, '')) * (24 * (3600 / item.blocktime) / 2);
+        }
         let resultObject = {
             blockchain: item.blockchain,
             dailyEarningsPerGH: (Math.round(dailyEarningsPerGH * 10000) / 10000).toFixed(4)
@@ -165,5 +179,51 @@ export function getNetworkHashrateArray(pbaasList) {
         resultArray.push(resultObject);
     })
     resultArray.sort((a, b) => parseFloat(b.networkHashrate.replace(/,/g, '')) - parseFloat(a.networkHashrate.replace(/,/g, '')));
+    return resultArray;
+}
+export function getBlockHeightArray(pbaasList) {
+    const resultArray = [];
+    pbaasList.forEach((item) => {
+        let resultObject = {
+            blockchain: item.blockchain,
+            blockheight: item.blockheight
+        }
+        resultArray.push(resultObject);
+    })
+    resultArray.sort((a, b) => b.blockheight - a.blockheight);
+    return resultArray;
+}
+export function getMaxSupplyArray(pbaasList) {
+    const resultArray = [];
+    pbaasList.forEach((item) => {
+        let resultObject = {
+            blockchain: item.blockchain,
+            maxSupply: item.maxSupply
+        }
+        resultArray.push(resultObject);
+    })
+    return resultArray;
+}
+export function getBlocktimeArray(pbaasList) {
+    const resultArray = [];
+    pbaasList.forEach((item) => {
+        let resultObject = {
+            blockchain: item.blockchain,
+            blocktime: item.blocktime
+        }
+        resultArray.push(resultObject);
+    })
+    return resultArray;
+}
+export function getBlockRewardArray(pbaasList) {
+    const resultArray = [];
+    pbaasList.forEach((item) => {
+        let resultObject = {
+            blockchain: item.blockchain,
+            blockReward: item.blockReward
+        }
+        resultArray.push(resultObject);
+    })
+    resultArray.sort((a, b) => b.blockReward - a.blockReward);
     return resultArray;
 }

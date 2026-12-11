@@ -2,51 +2,65 @@
 //import fs from 'fs/promises';
 import client from '../../redisClient.js';
 
-let data = {};
-
 export async function writeToCache(fileName, dataObject) {
-
-  // check fetching error
-  let fetchingError = await client.get("fetchingerror");
-  if(fetchingError === true){
-    // do not save data
-    return;
+  const fetchingError = await client.get("fetchingerror");
+  if (fetchingError === "true" || fetchingError === true || dataObject.error) {
+    throw new Error(dataObject.error || "Blockchain data fetch failed; keeping the previous cache.");
   }
 
-  data = JSON.stringify(dataObject);
-  client.set("data", data);
+  await client.multi()
+    .set("data", JSON.stringify(dataObject))
+    .set("timestamp", String(Date.now()))
+    .set("cacheready", "true")
+    .exec();
 }
 
 export async function readFromCache(fileName) {
-  let result = await client.get("data");
-  let cachetimestamp = await client.get("timestamp");
-  let resultParsed = await JSON.parse(result);
+  try {
+    const [result, cachetimestamp] = await client.mGet(["data", "timestamp"]);
+    
+    if (!result || !cachetimestamp) {
+      console.warn("Cache data not ready yet");
+      return {
+        pbaasList: [],
+        networkStatus: {},
+        outofsync: true,
+        cachetimestamp: "N/A",
+        timeAgo: "Not cached yet"
+      };
+    }
 
-  resultParsed.outofsync = Date.now() > (Number(cachetimestamp) + (5*60000)) ? true : false;
-  resultParsed.cachetimestamp = new Date(Number(cachetimestamp)).toLocaleString();
+    let resultParsed = JSON.parse(result);
 
-  // Calculate the time difference
-  let now = Date.now();
-  let cacheTime = Number(cachetimestamp);
-  let timeDifference = now - cacheTime;
-  // Convert the time difference to a human-readable format
-  let timeAgo = formatTimeDifference(timeDifference);
+    resultParsed.outofsync = Date.now() > (Number(cachetimestamp) + (5*60000)) ? true : false;
+    resultParsed.cachetimestamp = new Date(Number(cachetimestamp)).toLocaleString();
 
-  resultParsed.timeAgo = timeAgo;
+    // Calculate the time difference
+    let now = Date.now();
+    let cacheTime = Number(cachetimestamp);
+    let timeDifference = now - cacheTime;
+    // Convert the time difference to a human-readable format
+    let timeAgo = formatTimeDifference(timeDifference);
 
-  return resultParsed;
+    resultParsed.timeAgo = timeAgo;
+
+    return resultParsed;
+  } catch (error) {
+    console.error("Error reading from cache:", error);
+    return {
+      pbaasList: [],
+      networkStatus: {},
+      outofsync: true,
+      cachetimestamp: "Error",
+      timeAgo: "Cache read error",
+      error: error.message
+    };
+  }
 }
 
 export async function isCacheReady() {
-  let result = false
-
-  let ready = await client.get("cacheready");
-  let cacheTimestamp = await client.get("timestamp");
-
-  if (ready === "true" && Date.now() < cacheTimestamp + 80000) {
-    result = true;
-  }
-  return result;
+  const [data, timestamp] = await client.mGet(["data", "timestamp"]);
+  return Boolean(data && timestamp && Number.isFinite(Number(timestamp)) && Number(timestamp) > 0);
 }
 
 function formatTimeDifference(ms) {

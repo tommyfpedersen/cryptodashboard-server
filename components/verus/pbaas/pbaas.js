@@ -4,8 +4,10 @@ dotenv.config();
 import { getPbaasConfig } from './pbaasConfig.js';
 import { getCurrenciesConfig } from './../currencies/currenciesConfig.js';
 
-import { getMiningInfo, getCoinSupply, getCurrency, getBlockSubsidy, getBlock, getPeerInfo } from "../api/api.js";
+import { getMiningInfo, getCoinSupply, getCurrency, getBlockSubsidy, getBlock, getPeerInfo, getMempoolInfo } from "../api/api.js";
 import { calculateMiningRewards, calculateStakingRewards } from './pbaasUtils.js';
+import { checkAllNetworksStatus, filterOfflineNetworks } from './networkStatus.js';
+import { getLatestBlockActivity } from './blockUtils.js';
 import { json } from 'express';
 
 
@@ -20,7 +22,7 @@ export async function getAllPbaasStatus() {
         result.online = false;
         result.statusMessage = "Updating and syncing node...";
 
-        const miningInfo = await getMiningInfo(pbaasConfig[i].rpcBaseUrl);
+        const miningInfo = await getMiningInfo(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId);
 
         if (miningInfo) {
             result.online = true;
@@ -36,14 +38,17 @@ export async function getAllPbaasStatus() {
 }
 
 
-export async function getAllPbaas(allCurrenciesFromBaskets) {
+export async function getAllPbaas(allCurrenciesFromBaskets, checkedNetworkStatus) {
     const pbaasConfig = getPbaasConfig();
     const currenciesConfig = getCurrenciesConfig();
-
+    
+    // Check network status for all networks
+    const networkStatus = checkedNetworkStatus ?? await checkAllNetworksStatus(pbaasConfig);
 
     let pbaasArray = [];
 
     for (let i = 0; i < pbaasConfig.length; i++) {
+        if (networkStatus[pbaasConfig[i].name] === false) continue;
         const currentCurrenciesFromBasket = allCurrenciesFromBaskets.filter((item) => { return item.blockchain === pbaasConfig[i].name });
 
         let nativePrice = 0;
@@ -134,24 +139,42 @@ export async function getAllPbaas(allCurrenciesFromBaskets) {
             basketVolume30DaysList.sort((a, b) => parseFloat(b.basketVolumeValueUSD.replace(/,/g, '')) - parseFloat(a.basketVolumeValueUSD.replace(/,/g, '')));
         }
 
-        const miningInfo = await getMiningInfo(pbaasConfig[i].rpcBaseUrl);
-        const currencyInfo = await getCurrency(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].name)
-        const marketCapStats = await getMarketCapStats(miningInfo, currencyInfo, pbaasConfig[i], nativePrice)
-        const blockAndFeePoolRewards = await getBlockAndFeePoolRewards(miningInfo, pbaasConfig[i]);
+        const miningInfo = await getMiningInfo(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId);
+        const currencyInfo = await getCurrency(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId, pbaasConfig[i].name)
+        const marketCapStats = miningInfo ? await getMarketCapStats(miningInfo, currencyInfo, pbaasConfig[i], nativePrice) : { circulatingSupply: 0, marketCap: 0, fullyDilutedMarketCap: 0, circulatingSupplyPercentage: 0, maxSupply: pbaasConfig.maxSupply };
+        const blockAndFeePoolRewards = miningInfo ? await getBlockAndFeePoolRewards(miningInfo, pbaasConfig[i]) : { blockReward: 0, feeReward: 0, averageblockfees: 0, blockLastSend: "", stakingSupply: 0 };
+        const mempoolInfo = await getMempoolInfo(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId);
+        
+        const { latestBlocks, latestTransactions } = miningInfo
+            ? await getLatestBlockActivity(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId, miningInfo.blocks)
+            : { latestBlocks: [], latestTransactions: [] };
 
-        if (currencyInfo) {
-            const stakingRewards = calculateStakingRewards(currencyInfo.blocktime, blockAndFeePoolRewards.blockReward, marketCapStats.circulatingSupply, miningInfo.stakingsupply, 100, nativePrice)
-            const miningRewards = calculateMiningRewards(currencyInfo.blocktime, blockAndFeePoolRewards.blockReward, miningInfo.networkhashps, 1, nativePrice)
-            let basketReservesListSortByValue = [...basketReservesList];
-            let currenciesOnBlockchain = currenciesConfig.filter((currency) => {
-                return currency.blockchain === pbaasConfig[i].name
-            })
+        // Provide defaults for calculations when miningInfo is missing
+        const blockheight = miningInfo ? miningInfo.blocks : 0;
+        const blocktime = currencyInfo ? currencyInfo.blocktime : 0;
+        const networkHashrate = miningInfo ? (Math.round(miningInfo.networkhashps) / 1000000000).toFixed(0).toLocaleString() : "0";
+        const stakingSupply = miningInfo ? miningInfo.stakingsupply : 0;
+        const networkhashps = miningInfo ? miningInfo.networkhashps : 0;
 
-            pbaasArray.push({
+        // Initialize default reward values
+        let stakingRewards = { stakingApy: 0, stakingPct: 0, stakingAmount: 0, stakingRewardsDaily: 0, stakingRewardsDailyUSD: 0, stakingRewardsMonthly: 0, stakingRewardsMonthlyUSD: 0, stakingRewardsYearly: 0, stakingRewardsYearlyUSD: 0, oneDailyStakeAmount: 0, oneMonthlyStakeAmount: 0, oneYearlyStakeAmount: 0, oneDailyStakeAmountUSD: 0, oneMonthlyStakeAmountUSD: 0, oneYearlyStakeAmountUSD: 0 };
+        let miningRewards = { miningHash: 0, miningRewardsDaily: 0, miningRewardsDailyUSD: 0, miningRewardsMonthly: 0, miningRewardsMonthlyUSD: 0, miningRewardsYearly: 0, miningRewardsYearlyUSD: 0, oneDailyMiningHashReward: 0, oneMonthlyMiningHashReward: 0, oneYearlyMiningHashReward: 0 };
+
+        if (currencyInfo && miningInfo) {
+            stakingRewards = calculateStakingRewards(blocktime, blockAndFeePoolRewards.blockReward, marketCapStats.circulatingSupply, stakingSupply, 100, nativePrice)
+            miningRewards = calculateMiningRewards(blocktime, blockAndFeePoolRewards.blockReward, networkhashps, 1, nativePrice)
+        }
+
+        let basketReservesListSortByValue = [...basketReservesList];
+        let currenciesOnBlockchain = currenciesConfig.filter((currency) => {
+            return currency.blockchain === pbaasConfig[i].name
+        })
+
+        pbaasArray.push({
                 blockchain: pbaasConfig[i].name,
-                blockheight: miningInfo.blocks,
-                blocktime: currencyInfo.blocktime,
-                networkHashrate: (Math.round(miningInfo.networkhashps) / 1000000000).toFixed(0).toLocaleString(),
+                blockheight: blockheight,
+                blocktime: blocktime,
+                networkHashrate: networkHashrate,
                 currenciesCount: currenciesOnBlockchain.length,
                 marketCap: Math.round(marketCapStats.marketCap).toLocaleString(),
                 fullyDilutedMarketCap: Math.round(marketCapStats.fullyDilutedMarketCap).toLocaleString(),
@@ -228,10 +251,16 @@ export async function getAllPbaas(allCurrenciesFromBaskets) {
                 miningRewardsOneMonthlyMiningHashReward: miningRewards.oneMonthlyMiningHashReward,
                 miningRewardsOneYearlyMiningHashReward: miningRewards.oneYearlyMiningHashReward,
 
+                mempoolSize: mempoolInfo ? mempoolInfo.size : 0,
+                mempoolBytes: mempoolInfo ? mempoolInfo.bytes : 0,
+                mempoolUsage: mempoolInfo ? mempoolInfo.usage : 0,
+                
+                latestBlocks: latestBlocks,
+                latestTransactions: latestTransactions,
+
                 nativePrice: nativePrice
 
             })
-        }
     }
 
 
@@ -240,7 +269,14 @@ export async function getAllPbaas(allCurrenciesFromBaskets) {
     // sort pbaas list by market cap
 //    pbaasArray.sort((a, b) => parseFloat(b.networkHashrate.replace(/,/g, '')) - parseFloat(a.networkHashrate.replace(/,/g, '')));
 
-    return pbaasArray;
+    // Filter out offline networks from the array
+    pbaasArray = filterOfflineNetworks(pbaasArray, networkStatus);
+
+    // Add network status to the return object so frontend can display warnings
+    return { 
+        pbaasList: pbaasArray, 
+        networkStatus: networkStatus 
+    };
 }
 
 export async function getBlockAndFeePoolRewards(miningInfo, pbaasConfig) {
@@ -251,14 +287,14 @@ export async function getBlockAndFeePoolRewards(miningInfo, pbaasConfig) {
     let feeReward = "";
 
     if (miningInfo) {
-        const peerinfo = await getPeerInfo(pbaasConfig.rpcBaseUrl);
+        const peerinfo = await getPeerInfo(pbaasConfig.rpcBaseUrl, pbaasConfig.networkId);
         if (Array.isArray(peerinfo) && peerinfo.length > 0) {
             result.blockLastSend = new Date(peerinfo[0].lastsend * 1000).toLocaleString();
             result.block = miningInfo.blocks;
             result.stakingSupply = miningInfo.stakingsupply;
             result.networkhashps = miningInfo.networkhashps;
-            const block = await getBlock(pbaasConfig.rpcBaseUrl, miningInfo.blocks);
-            const blocksubsidy = await getBlockSubsidy(pbaasConfig.rpcBaseUrl, miningInfo.blocks);
+            const block = await getBlock(pbaasConfig.rpcBaseUrl, pbaasConfig.networkId, miningInfo.blocks);
+            const blocksubsidy = await getBlockSubsidy(pbaasConfig.rpcBaseUrl, pbaasConfig.networkId, miningInfo.blocks);
             block.tx[0].vout.map((item) => {
                 blockFeeReward = blockFeeReward + item.value;
             })
@@ -332,6 +368,17 @@ export async function getMarketCapStats(miningInfo, currencyInfo, pbaasConfig, n
     let circulatingSupply = 0;
     let circulatingSupplyPercentage = 0;
     let halvingCounter = 0;
+
+    // Return empty result if miningInfo is null
+    if (!miningInfo) {
+        result.totalSupply = "syncing";
+        result.circulatingSupply = "syncing";
+        result.circulatingSupplyPercentage = "syncing";
+        result.marketCap = "syncing";
+        result.maxSupply = pbaasConfig.maxSupply;
+        result.fullyDilutedMarketCap = "syncing";
+        return result;
+    }
 
     if (currencyInfo) {
 
@@ -423,7 +470,7 @@ export async function getMarketCapStats(miningInfo, currencyInfo, pbaasConfig, n
 
 
         } else {
-            const coinSupplyInfo = await getCoinSupply(pbaasConfig.rpcBaseUrl, miningInfo.blocks);
+            const coinSupplyInfo = await getCoinSupply(pbaasConfig.rpcBaseUrl, pbaasConfig.networkId, miningInfo.blocks);
             if (coinSupplyInfo) {
                 let circulatingSupply = coinSupplyInfo.total;
                 if (coinSupplyInfo.result === "success") {

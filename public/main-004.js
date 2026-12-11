@@ -23,7 +23,9 @@ function init() {
         settings.cards.forEach((card) => {
             if (card.visible === false) {
                 let cardElm = document.querySelector("#" + card.cardId);
-                cardElm.classList.add("hide");
+                if (cardElm) {
+                    cardElm.classList.add("hide");
+                }
             }
         })
         if (settings.darkmode === true) {
@@ -213,6 +215,101 @@ function init() {
     initSideMenu();
     initGraphBarHints();
     initDarkmodeButton();
+    initBlockCopyButtons();
+    initTransactionAddressToggles();
+    initActivityListToggles();
+}
+
+function initActivityListToggles() {
+    document.querySelectorAll('[id$="-latest-transactions-card"], [id$="-latest-blocks-card"]').forEach((card) => {
+        const rows = Array.from(card.querySelectorAll('.transaction-list-row, .block-list-row'));
+        if (rows.length <= 10) return;
+
+        const moreButton = document.createElement('button');
+        moreButton.type = 'button';
+        moreButton.className = 'activity-list-toggle';
+        const lessButton = document.createElement('button');
+        lessButton.type = 'button';
+        lessButton.className = 'activity-list-toggle';
+        lessButton.textContent = 'Show less';
+        let visibleCount = 10;
+        const update = () => {
+            rows.forEach((row, index) => { row.hidden = index >= visibleCount; });
+            const remaining = rows.length - visibleCount;
+            moreButton.hidden = remaining === 0;
+            moreButton.textContent = `Show ${Math.min(10, remaining)} more`;
+            lessButton.hidden = visibleCount === 10;
+        };
+        moreButton.addEventListener('click', () => {
+            visibleCount = Math.min(visibleCount + 10, rows.length);
+            update();
+        });
+        lessButton.addEventListener('click', () => {
+            visibleCount = 10;
+            update();
+        });
+        update();
+        const controls = document.createElement('div');
+        controls.className = 'activity-list-controls';
+        controls.appendChild(moreButton);
+        controls.appendChild(lessButton);
+        card.querySelector('.card-content').appendChild(controls);
+    });
+}
+
+function initTransactionAddressToggles() {
+    document.querySelectorAll('.transaction-from-addresses, .transaction-to-addresses').forEach((column) => {
+        const addresses = Array.from(column.querySelectorAll('.transaction-address'));
+        const extraAddresses = addresses.slice(3);
+        if (extraAddresses.length === 0) return;
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'transaction-address-toggle';
+        let expanded = false;
+        const update = () => {
+            extraAddresses.forEach((address) => { address.hidden = !expanded; });
+            button.textContent = expanded ? 'Show less' : `Show ${extraAddresses.length} more`;
+            button.setAttribute('aria-expanded', String(expanded));
+        };
+        button.addEventListener('click', () => {
+            expanded = !expanded;
+            update();
+        });
+        update();
+        column.appendChild(button);
+    });
+}
+
+function initBlockCopyButtons() {
+    document.querySelectorAll('.block-copy-button').forEach((button) => {
+        button.addEventListener('click', async () => {
+            const status = button.parentElement.querySelector('.block-copy-status');
+            const label = button.dataset.copyLabel || 'block hash';
+            const copiedMessage = label.endsWith('address') ? 'Address copied' : 'Hash copied';
+            button.disabled = true;
+            button.classList.remove('copied');
+            button.title = `Copy ${label}`;
+            button.setAttribute('aria-label', `Copy ${label}`);
+            status.textContent = '';
+            try {
+                if (!navigator.clipboard?.writeText) {
+                    throw new Error('Clipboard access requires HTTPS or localhost.');
+                }
+                await navigator.clipboard.writeText(button.dataset.hash);
+                button.classList.add('copied');
+                button.title = copiedMessage;
+                button.setAttribute('aria-label', copiedMessage);
+                status.textContent = copiedMessage;
+            } catch (error) {
+                console.error(`Failed to copy ${label}:`, error);
+                status.textContent = `Failed to copy ${label}`;
+                alert(`Unable to copy the ${label}. Use HTTPS or localhost and allow clipboard access, then try again.`);
+            } finally {
+                button.disabled = false;
+            }
+        });
+    });
 }
 
 

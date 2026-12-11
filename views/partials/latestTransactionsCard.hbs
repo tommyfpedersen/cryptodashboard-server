@@ -1,0 +1,96 @@
+<div class="card" id="{{blockchain}}-latest-transactions-card">
+    <img width="16px" src="{{icon}}" />
+    <button class="hide-button">x</button>
+    <div class="card-content">
+        <div class="card-title">Latest Transactions</div>
+        {{#each latestTransactions}}
+        <div class="card-row-wrapper transaction-row transaction-list-row">
+            <div class="transaction-row-top">
+                <span class="block-value-small transaction-time">{{time}}</span>
+                {{!-- <span class="block-value-small transaction-block">{{block}}</span> --}}
+            </div>
+            <div class="transaction-row-middle">
+                {{> compactHash hash=hash label="transaction hash"}}
+                {{#if isStaking}}
+                <span class="block-value transaction-value"
+                    title="Winning stake transaction returning the staker's principal">Staking</span>
+                {{else}}
+                <span class="block-value transaction-value"
+                    title="{{#if hasShieldedInflow}}Transparent native-coin outputs plus net value entering the shielded pool, including change{{else}}Total native-coin outputs, including change{{/if}}">
+                    {{value}} {{../blockchain}}</span>
+                {{/if}}
+
+
+            </div>
+            <div class="transaction-addresses">
+                <div class="block-detail transaction-from-addresses">
+                    {{#if fromSenders}}
+                    {{#each fromSenders}}
+                    <div class="transaction-address" title="{{address}}">
+                        <span>{{shortAddress address}}</span>
+                        {{#if (isCopyableAddress address)}}
+                        {{> copyButton hash=address label="from address"}}
+                        {{/if}}
+                        {{#if value}}
+                        <span class="transaction-address-values"
+                            title="Total input value, including any change, fees, or staking principal">
+                            <span class="transaction-address-value">{{value}} {{../../blockchain}}</span>
+                        </span>
+                        {{/if}}
+                    </div>
+                    {{/each}}
+                    {{else}}
+                    {{#each fromAddresses}}
+                    <div class="transaction-address" title="{{this}}">
+                        <span>{{shortAddress this}}</span>
+                        {{#if (isCopyableAddress this)}}
+                        {{> copyButton hash=this label="from address"}}
+                        {{/if}}
+                    </div>
+                    {{/each}}
+                    {{/if}}
+                </div>
+                <svg class="transaction-direction" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M12 3v18m-7-7 7 7 7-7" />
+                </svg>
+                <div class="block-detail transaction-to-addresses">
+                    {{#if toRecipients}}
+                    {{#each toRecipients}}
+                    {{#unless (isFeePoolAddress address)}}
+                    <div class="transaction-address" title="{{address}}">
+                        <span>{{shortAddress address}}</span>
+                        {{#if (isCopyableAddress address)}}
+                        {{> copyButton hash=address label="to address"}}
+                        {{/if}}
+                        <span class="transaction-address-values">
+                            {{#if value}}
+                            <span class="transaction-address-value">{{value}} {{../../blockchain}}</span>
+                            {{/if}}
+                            {{#each currencyValues}}
+                            <span class="transaction-address-value">{{value}} {{currency}}</span>
+                            {{/each}}
+                        </span>
+                    </div>
+                    {{/unless}}
+                    {{/each}}
+                    {{else}}
+                    {{#each toAddresses}}
+                    {{#unless (isFeePoolAddress this)}}
+                    <div class="transaction-address" title="{{this}}">
+                        <span>{{shortAddress this}}</span>
+                        {{#if (isCopyableAddress this)}}
+                        {{> copyButton hash=this label="to address"}}
+                        {{/if}}
+                    </div>
+                    {{/unless}}
+                    {{/each}}
+                    {{/if}}
+                </div>
+            </div>
+        </div>
+        {{else}}
+        <div class="card-row-item">No transactions available</div>
+        {{/each}}
+    </div>
+</div>

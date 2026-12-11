@@ -1,0 +1,21 @@
+<div class="card" id="{{blockchain}}-mempool-info-card">
+    <img width="16px" src="{{icon}}" />
+    <button class="hide-button">x</button>
+    <div class="card-content">
+        <div class="card-title">Mempool Info</div>
+        <div class="card-row-wrapper">
+            <div class="card-row-item">Current tx count</div>
+            <div class="card-row-item"> {{{toFixedZero mempoolSize 0}}}</div>
+        </div>
+        <div class="card-row-wrapper">
+            <div class="card-row-item">Sum of all tx sizes</div>
+            <div class="card-row-item-network">bytes</div>
+            <div class="card-row-item"> {{{toFixedZero mempoolBytes 0}}}</div>
+        </div>
+        <div class="card-row-wrapper">
+            <div class="card-row-item">Total memory usage</div>
+            <div class="card-row-item-network">bytes</div>
+            <div class="card-row-item"> {{{toFixedZero mempoolUsage 0}}}</div>
+        </div>
+    </div>
+</div>

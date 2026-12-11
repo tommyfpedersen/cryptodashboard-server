@@ -1,7 +1,10 @@
 import { getCurrenciesConfig } from './currenciesConfig.js';
 import { getCurrenciesInfo } from './currenciesInfo.js';
+import { findPbaasItem } from '../pbaas/pbaasUtils.js';
 
 export async function getAddressBalance(blockchain, mainRenderData, address) {
+    const pbaasItem = findPbaasItem(blockchain, mainRenderData);
+    if (!pbaasItem) return;
     let result = {};
     let addressBalanceArray = [];
     let getAddressBalance = {};
@@ -22,11 +25,11 @@ export async function getAddressBalance(blockchain, mainRenderData, address) {
         rpcBaseUrl = currentConfig[0].rpcBaseUrl;
     }
 
-    let pbaasItem = mainRenderData.pbaasList.filter((item) => { return item.blockchain === blockchain })[0];
+    let networkId = currentConfig.length > 0 ? currentConfig[0].networkId : "vrsc";
 
     // vrsc
     try {
-        const getAddressBalanceResponse = await fetch(rpcBaseUrl + "addressindex/getaddressbalance/" + lookupAddress);
+        const getAddressBalanceResponse = await fetch(`${rpcBaseUrl}${networkId}/addressindex/getaddressbalance/${lookupAddress}`);
         const getAddressBalanceResult = await getAddressBalanceResponse.json();
         getAddressBalance = getAddressBalanceResult.result;
     } catch (error) {

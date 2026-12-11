@@ -5,12 +5,13 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     {{!-- <meta http-equiv="expires" content="0"> --}}
-    <link rel="stylesheet" type="text/css" href="/styles-004.css?version=1.0.1">
+    <link rel="stylesheet" type="text/css" href="/styles-004.css?version=1.0.15">
     <link rel="icon" type="image/x-icon" href="/icons/favicon.ico">
     <script src="chart.js"></script>
     <script>
         // global variables for charts
         var dataArray = [];
+        var chartRegistry = {}; // Store references to all charts
 
         function formatVolume(value) {
             if (value >= 1000000) {
@@ -57,6 +58,14 @@
             })
         }
         function buildChart(context) {
+            // Get the canvas ID to track this chart
+            var canvasId = context.canvas.id;
+            
+            // Destroy existing chart if it exists
+            if (chartRegistry[canvasId]) {
+                chartRegistry[canvasId].destroy();
+                delete chartRegistry[canvasId];
+            }
 
             var ctx = context;
             // Create the chart using a charting library
@@ -124,6 +133,10 @@
                     },
                 }
             });
+            
+            // Store chart reference for cleanup
+            chartRegistry[canvasId] = chart;
+            
             // clear chart data
             dataArray = [];
         }
@@ -164,6 +177,6 @@
     {{{updateScript}}}
     <div id="hint" class="hide">Hej</div>
 </body>
-<script src="main-004.js?version=1.0.1"></script>
+<script src="main-004.js?version=1.0.9"></script>
 
 </html>

@@ -1,0 +1,42 @@
+<div class="card" id="{{blockchain}}-latest-blocks-card">
+    <img width="16px" src="{{icon}}" />
+    <button class="hide-button">x</button>
+    <div class="card-content">
+        <div class="card-title">Latest Blocks</div>
+
+        {{#if latestBlocks}}
+        {{#each latestBlocks}}
+        <div class="card-row-wrapper block-row block-list-row">
+            <div class="block-row-top">
+                <div class="block-value">{{height}}</div>
+                <div class="block-detail">
+                    {{!-- <span class="block-value">{{rewardType}}</span> --}}
+                    <span class="block-value"></span>
+                </div>
+                <div class="block-detail block-total-value transaction-value">
+                    <span class="block-value"
+                        title="Transaction outputs including block rewards, excluding the winning stake's returned principal. Normal change outputs are included.">{{totalValueSent}}
+                        {{../blockchain}}</span>
+                </div>
+
+            </div>
+            <div class="block-row-bottom">
+
+                <div class="block-detail">
+                    <span class="block-value-small">{{time}}</span>
+                </div>
+                <div class="block-tx-count">{{#ifEquals rewardType
+                    "Staked"}}PoS{{else}}PoW{{/ifEquals}} |
+                    TX: {{txCount}}
+                </div>
+
+                {{> compactHash hash=hash label="block hash"}}
+
+            </div>
+        </div>
+        {{/each}}
+        {{else}}
+        <div class="card-row-item">No blocks available</div>
+        {{/if}}
+    </div>
+</div>
