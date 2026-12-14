@@ -15,6 +15,7 @@ let pageLoads = 0;
 
 // components
 import { writeToCache, readFromCache, isCacheReady } from './components/cache/cache.js';
+import { createActivityRouter, prepareDashboardActivity } from './components/cache/activity.js';
 
 import { getCoingeckoPrice } from './components/coingecko/coingecko.js';
 import { getThreeFoldNodeArray } from './components/threefold/threefold.js';
@@ -110,7 +111,7 @@ app.get('/', async (req, res) => {
       mainRenderData = { ...mainRenderData, ...userData, ...threeFoldRenderData };
     }
 
-    res.render('main', mainRenderData);
+    res.render('main', prepareDashboardActivity(mainRenderData));
     return;
   } else {
     res.render('main', { vrscOnline: false, varrrOnline: false, vdexOnline: false });
@@ -118,6 +119,7 @@ app.get('/', async (req, res) => {
   }
 
 })
+app.use('/activity', createActivityRouter(readFromCache));
 app.get('/old', async (req, res) => {
 
 

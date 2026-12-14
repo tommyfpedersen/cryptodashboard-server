@@ -221,9 +221,11 @@ function init() {
 }
 
 function initActivityListToggles() {
-    document.querySelectorAll('[id$="-latest-transactions-card"], [id$="-latest-blocks-card"]').forEach((card) => {
-        const rows = Array.from(card.querySelectorAll('.transaction-list-row, .block-list-row'));
-        if (rows.length <= 10) return;
+    document.querySelectorAll('[data-activity-type]').forEach((card) => {
+        const rowSelector = '.transaction-list-row, .block-list-row';
+        const rows = Array.from(card.querySelectorAll(rowSelector));
+        let total = Number(card.dataset.activityTotal);
+        if (!Number.isInteger(total) || total <= rows.length) return;
 
         const moreButton = document.createElement('button');
         moreButton.type = 'button';
@@ -232,20 +234,62 @@ function initActivityListToggles() {
         lessButton.type = 'button';
         lessButton.className = 'activity-list-toggle';
         lessButton.textContent = 'Show less';
+        const status = document.createElement('span');
+        status.className = 'activity-list-status';
+        status.setAttribute('role', 'status');
         let visibleCount = 10;
         const update = () => {
             rows.forEach((row, index) => { row.hidden = index >= visibleCount; });
-            const remaining = rows.length - visibleCount;
+            const remaining = total - visibleCount;
             moreButton.hidden = remaining === 0;
             moreButton.textContent = `Show ${Math.min(10, remaining)} more`;
             lessButton.hidden = visibleCount === 10;
         };
-        moreButton.addEventListener('click', () => {
-            visibleCount = Math.min(visibleCount + 10, rows.length);
-            update();
+        moreButton.addEventListener('click', async () => {
+            status.textContent = '';
+            if (visibleCount < rows.length) {
+                visibleCount = Math.min(visibleCount + 10, rows.length);
+                update();
+                return;
+            }
+            moreButton.disabled = true;
+            lessButton.disabled = true;
+            status.textContent = 'Loading...';
+            try {
+                const after = rows[rows.length - 1]?.dataset.activityId;
+                if (!after) throw new Error('Activity identifier unavailable. Reload the page to continue.');
+                const url = `/activity/${encodeURIComponent(card.dataset.activityNetwork)}/${encodeURIComponent(card.dataset.activityType)}?after=${encodeURIComponent(after)}`;
+                const response = await fetch(url);
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || 'Unable to load activity.');
+                if (typeof result.html !== 'string' || !Number.isInteger(result.remaining) || result.remaining < 0) {
+                    throw new Error('Invalid activity response.');
+                }
+                const template = document.createElement('template');
+                template.innerHTML = result.html;
+                const newRows = Array.from(template.content.querySelectorAll(rowSelector));
+                if (newRows.length === 0 && result.remaining > 0) throw new Error('Invalid activity response.');
+                const fragment = document.createDocumentFragment();
+                newRows.forEach((row) => fragment.appendChild(row));
+                initBlockCopyButtons(fragment);
+                initTransactionAddressToggles(fragment);
+                controls.before(fragment);
+                rows.push(...newRows);
+                visibleCount = rows.length;
+                total = rows.length + result.remaining;
+                status.textContent = '';
+                update();
+            } catch (error) {
+                console.error('Failed to load more activity:', error);
+                status.textContent = error.message || 'Unable to load activity.';
+            } finally {
+                moreButton.disabled = false;
+                lessButton.disabled = false;
+            }
         });
         lessButton.addEventListener('click', () => {
             visibleCount = 10;
+            status.textContent = '';
             update();
         });
         update();
@@ -253,12 +297,13 @@ function initActivityListToggles() {
         controls.className = 'activity-list-controls';
         controls.appendChild(moreButton);
         controls.appendChild(lessButton);
+        controls.appendChild(status);
         card.querySelector('.card-content').appendChild(controls);
     });
 }
 
-function initTransactionAddressToggles() {
-    document.querySelectorAll('.transaction-from-addresses, .transaction-to-addresses').forEach((column) => {
+function initTransactionAddressToggles(root = document) {
+    root.querySelectorAll('.transaction-from-addresses, .transaction-to-addresses').forEach((column) => {
         const addresses = Array.from(column.querySelectorAll('.transaction-address'));
         const extraAddresses = addresses.slice(3);
         if (extraAddresses.length === 0) return;
@@ -281,8 +326,8 @@ function initTransactionAddressToggles() {
     });
 }
 
-function initBlockCopyButtons() {
-    document.querySelectorAll('.block-copy-button').forEach((button) => {
+function initBlockCopyButtons(root = document) {
+    root.querySelectorAll('.block-copy-button').forEach((button) => {
         button.addEventListener('click', async () => {
             const status = button.parentElement.querySelector('.block-copy-status');
             const label = button.dataset.copyLabel || 'block hash';

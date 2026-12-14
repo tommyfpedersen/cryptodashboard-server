@@ -420,46 +420,76 @@ test('From and To address lists show three addresses and toggle independently', 
   assert.equal(columns[2].button.textContent, 'Show 4 more');
 });
 
-test('block and transaction lists reveal ten more at a time independently', async () => {
+test('activity controls fetch pages, reuse loaded rows, and surface errors', async () => {
   const source = await readFile(new URL('../../public/main-004.js', import.meta.url), 'utf8');
   const cards = [10, 22, 35].map((count) => ({
-    rows: Array.from({ length: count }, () => ({ hidden: false })),
+    dataset: { activityTotal: String(count), activityNetwork: 'VRSC', activityType: 'transactions' },
+    rows: Array.from({ length: 10 }, (_, i) => ({ hidden: false, dataset: { activityId: `tx-${i}` } })),
     querySelectorAll() { return this.rows; },
-    querySelector() { return { appendChild: (controls) => { this.controls = controls; } }; }
+    querySelector() { return { appendChild: (controls) => {
+      this.controls = controls;
+      controls.before = (fragment) => this.rows.push(...fragment.children);
+    } }; }
   }));
+  let newRows = [];
+  let calls = 0;
   runInNewContext(`${source}\ninitActivityListToggles();`, {
     document: {
       querySelectorAll: (selector) => {
-        assert.equal(selector, '[id$="-latest-transactions-card"], [id$="-latest-blocks-card"]');
+        assert.equal(selector, '[data-activity-type]');
         return cards;
       },
-      createElement: () => ({
+      createElement: (type) => type === 'template' ? {
+        content: { querySelectorAll: () => newRows }
+      } : ({
         children: [],
         appendChild(child) { this.children.push(child); },
+        setAttribute() {},
         addEventListener(name, callback) { this.click = callback; }
+      }),
+      createDocumentFragment: () => ({
+        children: [],
+        appendChild(child) { this.children.push(child); },
+        querySelectorAll() { return []; }
       })
-    }
+    },
+    fetch: async (url) => {
+      calls++;
+      if (calls === 4) return { ok: false, json: async () => ({ error: 'Activity has changed. Reload the page to continue.' }) };
+      assert.match(url, /\/activity\/VRSC\/transactions\?after=tx-/);
+      const count = calls === 3 ? 5 : 10;
+      newRows = Array.from({ length: count }, (_, i) => ({ hidden: false, dataset: { activityId: `tx-${calls * 10 + i}` } }));
+      return { ok: true, json: async () => ({ html: 'page', remaining: 25 - calls * 10 < 0 ? 0 : 25 - calls * 10 }) };
+    },
+    console: { error() {} }
   });
   assert.equal(cards[0].controls, undefined);
   assert.equal(cards[2].controls.className, 'activity-list-controls');
-  const [more, less] = cards[2].controls.children;
+  const [more, less, status] = cards[2].controls.children;
   assert.equal(more.className, 'activity-list-toggle');
   assert.equal(less.className, 'activity-list-toggle');
   assert.equal(more.textContent, 'Show 10 more');
   assert.equal(less.hidden, true);
   assert.equal(cards[2].rows.filter((row) => !row.hidden).length, 10);
-  more.click();
+  await more.click();
   assert.equal(cards[2].rows.filter((row) => !row.hidden).length, 20);
   assert.equal(less.hidden, false);
   assert.equal(cards[1].rows.filter((row) => !row.hidden).length, 10);
-  more.click();
+  await more.click();
   assert.equal(cards[2].rows.filter((row) => !row.hidden).length, 30);
   assert.equal(more.textContent, 'Show 5 more');
-  more.click();
+  await more.click();
   assert.equal(cards[2].rows.filter((row) => !row.hidden).length, 35);
   assert.equal(more.hidden, true);
   less.click();
   assert.equal(cards[2].rows.filter((row) => !row.hidden).length, 10);
   assert.equal(more.hidden, false);
   assert.equal(less.hidden, true);
+  await more.click();
+  assert.equal(calls, 3);
+  assert.equal(cards[2].rows.filter((row) => !row.hidden).length, 20);
+  await cards[1].controls.children[0].click();
+  assert.match(cards[1].controls.children[2].textContent, /Reload the page/);
+  assert.equal(cards[1].controls.children[0].disabled, false);
+  assert.equal(status.textContent, '');
 });

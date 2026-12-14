@@ -1,10 +1,11 @@
-<div class="card" id="{{blockchain}}-latest-transactions-card">
+<div class="card" id="{{blockchain}}-latest-transactions-card" data-activity-network="{{blockchain}}"
+    data-activity-type="transactions" data-activity-total="{{latestTransactionsCount}}">
     <img width="16px" src="{{icon}}" />
     <button class="hide-button">x</button>
     <div class="card-content">
         <div class="card-title">Latest Transactions</div>
         {{#each latestTransactions}}
-        <div class="card-row-wrapper transaction-row transaction-list-row">
+        <div class="card-row-wrapper transaction-row transaction-list-row" data-activity-id="{{hash}}">
             <div class="transaction-row-top">
                 <span class="block-value-small transaction-time">{{time}}</span>
                 {{!-- <span class="block-value-small transaction-block">{{block}}</span> --}}

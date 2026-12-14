@@ -721,9 +721,19 @@ a {
 
 .activity-list-controls {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
     gap: 8px;
     margin-top: 8px;
+}
+
+.activity-list-status:empty {
+    display: none;
+}
+
+.activity-list-status:not(:empty) {
+    flex-basis: 100%;
+    text-align: center;
 }
 
 .activity-list-toggle,
