@@ -6,6 +6,16 @@ const activityTypes = {
     transactions: { field: 'latestTransactions', template: 'partials/latestTransactionsCard' }
 };
 
+function transactionPage(transactions, start) {
+    return transactions.slice(start, start + pageSize).map((transaction, offset) => {
+        const previous = transactions[start + offset - 1];
+        return {
+            ...transaction,
+            hideTime: transaction.block != null && previous?.block != null && transaction.block === previous.block
+        };
+    });
+}
+
 export function prepareDashboardActivity(data) {
     return {
         ...data,
@@ -14,7 +24,7 @@ export function prepareDashboardActivity(data) {
             latestBlocksCount: (network.latestBlocks || []).length,
             latestTransactionsCount: (network.latestTransactions || []).length,
             latestBlocks: (network.latestBlocks || []).slice(0, pageSize),
-            latestTransactions: (network.latestTransactions || []).slice(0, pageSize)
+            latestTransactions: transactionPage(network.latestTransactions || [], 0)
         }))
     };
 }
@@ -43,7 +53,9 @@ export function createActivityRouter(readFromCache) {
                 return res.status(409).json({ error: 'Activity has changed. Reload the page to continue.' });
             }
             const start = index + 1;
-            const page = items.slice(start, start + pageSize);
+            const page = req.params.type === 'transactions'
+                ? transactionPage(items, start)
+                : items.slice(start, start + pageSize);
             res.render(type.template, {
                 blockchain: network.blockchain,
                 [type.field]: page

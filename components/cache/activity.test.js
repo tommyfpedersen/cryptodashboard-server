@@ -15,9 +15,22 @@ test('dashboard renders only the first ten rows without altering cached history'
     assert.equal(data.pbaasList[0].latestTransactions.length, 25);
 });
 
+test('only consecutive transactions with a known matching block hide their time', () => {
+    const transactions = [
+        { block: 1 }, { block: 1 }, { block: 0 }, { block: 0 }, {}, {}, { block: 2 }
+    ];
+    const data = { pbaasList: [{ latestTransactions: transactions }] };
+    const rows = prepareDashboardActivity(data).pbaasList[0].latestTransactions;
+    assert.deepEqual(rows.map((item) => item.hideTime), [false, true, false, true, false, false, false]);
+    assert.equal(transactions[1].hideTime, undefined);
+});
+
 test('activity endpoint pages cached rows after a stable hash and reports missing cursors', async (t) => {
     const blocks = Array.from({ length: 15 }, (_, i) => ({ hash: `block-${i}` }));
-    let transactions = Array.from({ length: 25 }, (_, i) => ({ hash: `tx-${i}` }));
+    let transactions = Array.from({ length: 25 }, (_, i) => ({
+        hash: `tx-${i}`,
+        block: i <= 10 ? 100 : i <= 12 ? 99 : undefined
+    }));
     let cacheAvailable = true;
     const app = express();
     app.set('views', new URL('../../views', import.meta.url).pathname);
@@ -40,6 +53,8 @@ test('activity endpoint pages cached rows after a stable hash and reports missin
     assert.equal(response.status, 200);
     assert.deepEqual(JSON.parse(result.html).items.map((item) => item.hash),
         Array.from({ length: 10 }, (_, i) => `tx-${i + 10}`));
+    assert.deepEqual(JSON.parse(result.html).items.slice(0, 4).map((item) => item.hideTime),
+        [true, false, true, false]);
     assert.equal(result.remaining, 5);
 
     response = await fetch(`${base}/VRSC/blocks?after=block-9`);

@@ -6,10 +6,12 @@
         <div class="card-title">Latest Transactions</div>
         {{#each latestTransactions}}
         <div class="card-row-wrapper transaction-row transaction-list-row" data-activity-id="{{hash}}">
+            {{#unless hideTime}}
             <div class="transaction-row-top">
                 <span class="block-value-small transaction-time">{{time}}</span>
                 {{!-- <span class="block-value-small transaction-block">{{block}}</span> --}}
             </div>
+            {{/unless}}
             <div class="transaction-row-middle">
                 {{> compactHash hash=hash label="transaction hash"}}
                 {{#if isStaking}}

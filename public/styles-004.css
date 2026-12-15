@@ -640,6 +640,7 @@ a {
     grid-column: 1 / -1;
     justify-self: center;
     text-align: center;
+    font-weight: 700;
     padding: 12px 0 10px 0;
     font-size: 12px;
 }

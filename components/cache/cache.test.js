@@ -314,6 +314,24 @@ test('transaction sender values render next to addresses without amounts for una
   assert.ok(html.includes('Total input value, including any change, fees, or staking principal'));
 });
 
+test('transaction card omits the time row only when marked as a repeated block', async () => {
+  const render = hbs.handlebars.compile(await readFile(new URL('../../views/partials/latestTransactionsCard.hbs', import.meta.url), 'utf8'));
+  const html = render({ latestTransactions: [
+    { time: '1 min ago', hideTime: false },
+    { time: '1 min ago', hideTime: true },
+    { time: '2 mins ago', hideTime: false }
+  ] }, {
+    helpers: { shortHash: shortenHash, shortAddress: shortenAddress, isCopyableAddress, isFeePoolAddress },
+    partials: {
+      compactHash: await readFile(new URL('../../views/partials/compactHash.hbs', import.meta.url), 'utf8'),
+      copyButton: await readFile(new URL('../../views/partials/copyButton.hbs', import.meta.url), 'utf8')
+    }
+  });
+  assert.equal((html.match(/transaction-time/g) || []).length, 2);
+  assert.equal((html.match(/1 min ago/g) || []).length, 1);
+  assert.ok(html.includes('2 mins ago'));
+});
+
 test('Fee Pool is hidden only from the To column for current and cached transactions', async () => {
   const address = 'RQ55dLQ7uGnLx8scXfkaFV6QS6qVBGyxAG';
   const render = hbs.handlebars.compile(await readFile(new URL('../../views/partials/latestTransactionsCard.hbs', import.meta.url), 'utf8'));
