@@ -1,0 +1,32 @@
+<div class="card" id="{{blockchain}}-onchain-transactions-card">
+    <img width="16px" src="{{icon}}" />
+    <button class="hide-button">x</button>
+    <div class="card-content">
+        <div class="card-title">Onchain Transactions</div>
+        {{#if onchainTransactions.available}}
+        <div class="onchain-chart-note">Confirmed transactions, including rewards and staking. Buckets end at the network check.</div>
+        <div class="graph-container">
+            {{#each onchainTransactions.periods}}
+            <div class="graph-group onchain-graph-group{{#unless initial}} hide{{/unless}}">
+                <div class="card-sub-title">{{title}}</div>
+                <div class="card-sub-title-main-value">{{total}}</div>
+                {{#if incomplete}}
+                <div class="onchain-chart-note">Incomplete history: counts may be underreported; missing intervals are not shown.</div>
+                {{/if}}
+                <div class="onchain-chart">
+                    <canvas class="onchain-transactions-chart"
+                        aria-label="Confirmed transactions per {{interval}}: {{title}}" role="img"
+                        data-counts="{{#each buckets}}{{#if available}}{{count}}{{else}}null{{/if}}{{#unless @last}},{{/unless}}{{/each}}"
+                        data-labels="{{#each buckets}}{{label}}{{#unless @last}},{{/unless}}{{/each}}"></canvas>
+                </div>
+            </div>
+            {{/each}}
+            <div class="graph-button-group">
+                {{#each onchainTransactions.periods}}<button type="button" class="graph-button {{#if initial}}button-selected{{else}}button-deselected{{/if}}">{{button}}</button>{{/each}}
+            </div>
+        </div>
+        {{else}}
+        <div class="card-row-item">Transaction history unavailable</div>
+        {{/if}}
+    </div>
+</div>

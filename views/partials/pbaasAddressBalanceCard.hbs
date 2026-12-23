@@ -1,0 +1,17 @@
+<div class="card" id="pbaas-address-balance-card">
+    <img width="16" src="/img/dollar.png" alt="">
+    <button class="hide-button">x</button>
+    <div class="card-content">
+        <div class="card-title">PBaaS Address Balance</div>
+        <form id="pbaas-address-balance-form">
+            <label class="card-sub-title" for="pbaas-address-balance">Address or VerusID</label>
+            <div class="pbaas-balance-search">
+                <input id="pbaas-address-balance" class="card-input" name="address" maxlength="128" required>
+                <button type="submit" class="activity-list-toggle">Search</button>
+            </div>
+        </form>
+        <p id="pbaas-address-balance-hint" class="card-sub-details">Search all configured PBaaS chains. Transparent balances only.</p>
+        <p id="pbaas-address-balance-status" class="card-sub-details" role="status" aria-live="polite"></p>
+        <div id="pbaas-address-balance-results"></div>
+    </div>
+</div>

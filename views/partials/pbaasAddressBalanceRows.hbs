@@ -1,0 +1,38 @@
+{{#if namesUnavailable}}
+<p class="card-sub-details">Some currency names are unavailable; their currency IDs are shown instead.</p>
+{{/if}}
+{{#each currencies}}
+<div class="pbaas-balance-currency">
+    <div class="card-row-wrapper">
+        <div class="card-row-item pbaas-balance-currency-title" title="{{currencyId}}">
+            {{#if currencyIcon}}<img class="card-row-image" src="{{currencyIcon}}" width="14" height="14" alt="">{{/if}}
+            {{currencyName}}
+        </div>
+    </div>
+    {{#each chains}}
+    <div class="card-row-wrapper card-sub-details pbaas-balance-value-row">
+        <div>{{networkName}}</div>
+        <div class="pbaas-balance-amount">{{amount}}</div>
+        <div class="pbaas-balance-usd">{{valueUsd}}</div>
+    </div>
+    {{/each}}
+    <div class="card-row-wrapper pbaas-balance-value-row">
+        <div class="card-row-item">{{#unless ../partial}}Total{{/unless}}</div>
+        <div class="card-row-item pbaas-balance-amount">{{total}}</div>
+        <div class="card-row-item pbaas-balance-usd">{{totalUsd}}</div>
+    </div>
+</div>
+{{else}}
+<p class="card-sub-details">No non-zero balances found{{#if partial}} on the available chains{{/if}}.</p>
+{{/each}}
+<div class="card-row-wrapper pbaas-balance-value-row pbaas-balance-grand-total">
+    <div class="card-row-item">Total</div>
+    <div></div>
+    <div class="card-row-item pbaas-balance-usd">{{#if pricesUnavailable}}({{grandTotalUsd}}){{else}}{{grandTotalUsd}}{{/if}}</div>
+</div>
+{{#if currencies}}
+<p class="card-sub-details">Estimated USD values use cached prices.{{#if pricesStale}} Prices may be outdated.{{/if}}</p>
+{{/if}}
+{{#if partial}}
+<p class="card-sub-details">Incomplete results. Unavailable chains: {{#each unavailableNetworks}}{{#unless @first}}, {{/unless}}{{this}}{{/each}}. Subtotals exclude these chains.</p>
+{{/if}}

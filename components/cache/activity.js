@@ -16,16 +16,67 @@ function transactionPage(transactions, start) {
     });
 }
 
+export function prepareOnchainTransactions(blocks, snapshotTimeMs = Date.now(), days = 1) {
+    const hour = 3600;
+    const bucketCount = days === 1 ? 24 : days;
+    const bucketSeconds = days === 1 ? hour : 24 * hour;
+    const unit = days === 1 ? 'h' : 'd';
+    const end = snapshotTimeMs / 1000;
+    const start = end - bucketCount * bucketSeconds;
+    const validBlocks = blocks.filter((block) =>
+        Number.isFinite(block.timestamp) && Number.isInteger(block.txCount) && block.txCount >= 0);
+    if (!validBlocks.length) return { available: false };
+
+    const oldest = blocks[blocks.length - 1];
+    const oldestTime = Number.isFinite(oldest?.timestamp) ? oldest.timestamp : null;
+    const incomplete = validBlocks.length !== blocks.length ||
+        (oldest?.height !== 0 && (oldestTime === null || oldestTime > start));
+    const buckets = Array.from({ length: bucketCount }, (_, index) => ({
+        label: `${bucketCount - index}${unit}`,
+        count: 0,
+        hasBlock: false
+    }));
+
+    for (const block of validBlocks) {
+        if (block.timestamp < start || block.timestamp > end) continue;
+        const index = Math.min(bucketCount - 1, Math.floor((block.timestamp - start) / bucketSeconds));
+        buckets[index].count += block.txCount;
+        buckets[index].hasBlock = true;
+    }
+
+    const total = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
+    buckets.forEach((bucket, index) => {
+        bucket.available = bucket.hasBlock || (!(
+            validBlocks.length !== blocks.length ||
+            (oldest?.height !== 0 && (oldestTime === null || start + (index + 1) * bucketSeconds <= oldestTime))
+        ));
+    });
+    return { available: true, incomplete, total, buckets };
+}
+
 export function prepareDashboardActivity(data) {
     return {
         ...data,
-        pbaasList: (data.pbaasList || []).map((network) => ({
-            ...network,
-            latestBlocksCount: (network.latestBlocks || []).length,
-            latestTransactionsCount: (network.latestTransactions || []).length,
-            latestBlocks: (network.latestBlocks || []).slice(0, pageSize),
-            latestTransactions: transactionPage(network.latestTransactions || [], 0)
-        }))
+        pbaasList: (data.pbaasList || []).map((network) => {
+            const blocks = network.latestBlocks || [];
+            const snapshotTimeMs = network.activityAsOfMs ?? data.cacheTimestampMs;
+            const periods = [
+                { days: 1, title: 'Last 24 hours', button: '24H', interval: 'hour', initial: true },
+                { days: 7, title: 'Last 7 days', button: '7D', interval: 'day' },
+                { days: 30, title: 'Last 30 days', button: '30D', interval: 'day' }
+            ].map((period) => ({
+                ...period,
+                ...prepareOnchainTransactions(blocks, snapshotTimeMs, period.days)
+            }));
+            return {
+                ...network,
+                onchainTransactions: { available: periods[0].available, periods },
+                latestBlocksCount: blocks.length,
+                latestTransactionsCount: (network.latestTransactions || []).length,
+                latestBlocks: blocks.slice(0, pageSize),
+                latestTransactions: transactionPage(network.latestTransactions || [], 0)
+            };
+        })
     };
 }
 

@@ -1,0 +1,24 @@
+<dialog id="verus-login-dialog" aria-labelledby="verus-login-title">
+    <button type="button" id="verus-login-close" aria-label="Close account dialog">Close</button>
+    <h2 id="verus-login-title">Login with your VerusID</h2>
+    <div id="verus-login-view">
+        <p>Scan with Verus Mobile or open the app on this device.</p>
+        <img id="verus-login-qr" width="240" height="240" alt="Verus login QR code" hidden>
+        <a id="verus-login-link" hidden>Open Verus Mobile</a>
+        <p id="verus-login-status" role="status" aria-live="polite"></p>
+        <button type="button" id="verus-login-retry" hidden>Try again</button>
+    </div>
+    <div id="verus-account-view" hidden>
+        <p id="verus-account-name"></p>
+        <p id="verus-account-address"></p>
+        <p id="verus-account-balance" role="status" aria-live="polite" hidden></p>
+        <section class="verus-premium" aria-labelledby="verus-premium-title">
+            <h3 id="verus-premium-title">Premium</h3>
+            <p>Premium subscriptions are coming soon.</p>
+            <p>Monthly subscription time remaining: not available yet.</p>
+            <button type="button" disabled>Buy premium (coming soon)</button>
+        </section>
+        <p id="verus-account-status" role="status" aria-live="polite"></p>
+        <button type="button" id="verus-logout-button" hidden>Logout</button>
+    </div>
+</dialog>

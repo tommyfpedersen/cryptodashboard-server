@@ -16,6 +16,11 @@ let pageLoads = 0;
 // components
 import { writeToCache, readFromCache, isCacheReady } from './components/cache/cache.js';
 import { createActivityRouter, prepareDashboardActivity } from './components/cache/activity.js';
+import { createVerusLoginRouter } from './components/auth/verusLogin.js';
+import { createPbaasAddressBalanceRouter } from './components/verus/currencies/pbaasAddressBalance.js';
+
+app.use('/auth', createVerusLoginRouter());
+app.use('/pbaas-address-balance', createPbaasAddressBalanceRouter({ readPriceCache: readFromCache }));
 
 import { getCoingeckoPrice } from './components/coingecko/coingecko.js';
 import { getThreeFoldNodeArray } from './components/threefold/threefold.js';

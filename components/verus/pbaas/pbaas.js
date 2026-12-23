@@ -23,7 +23,6 @@ export async function getAllPbaasStatus() {
         result.statusMessage = "Updating and syncing node...";
 
         const miningInfo = await getMiningInfo(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId);
-
         if (miningInfo) {
             result.online = true;
             result.blocks = miningInfo.blocks;
@@ -140,6 +139,7 @@ export async function getAllPbaas(allCurrenciesFromBaskets, checkedNetworkStatus
         }
 
         const miningInfo = await getMiningInfo(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId);
+        const activityAsOfMs = Date.now();
         const currencyInfo = await getCurrency(pbaasConfig[i].rpcBaseUrl, pbaasConfig[i].networkId, pbaasConfig[i].name)
         const marketCapStats = miningInfo ? await getMarketCapStats(miningInfo, currencyInfo, pbaasConfig[i], nativePrice) : { circulatingSupply: 0, marketCap: 0, fullyDilutedMarketCap: 0, circulatingSupplyPercentage: 0, maxSupply: pbaasConfig.maxSupply };
         const blockAndFeePoolRewards = miningInfo ? await getBlockAndFeePoolRewards(miningInfo, pbaasConfig[i]) : { blockReward: 0, feeReward: 0, averageblockfees: 0, blockLastSend: "", stakingSupply: 0 };
@@ -257,6 +257,7 @@ export async function getAllPbaas(allCurrenciesFromBaskets, checkedNetworkStatus
                 
                 latestBlocks: latestBlocks,
                 latestTransactions: latestTransactions,
+                activityAsOfMs: activityAsOfMs,
 
                 nativePrice: nativePrice
 

@@ -24,10 +24,136 @@ body {
     font-weight: bold;
 }
 
+.header-content {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.header-main {
+    flex: 1 1 320px;
+    min-width: 0;
+}
+
+.header-actions {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-left: auto;
+    max-width: 100%;
+}
+
+.header-content:has(#cache-updated[open]) .header-actions {
+    align-self: flex-start;
+}
+
+.header-actions .verus-login-controls {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.header-actions #verus-login-button {
+    min-height: 32px;
+    box-sizing: border-box;
+    line-height: 16px;
+}
+
+.header-actions #dark-mode {
+    flex-shrink: 0;
+}
+
+.header-actions #dark-mode svg {
+    display: block;
+    box-sizing: border-box;
+    width: 32px;
+    height: 32px;
+}
+
 .header-version {
     display: none;
     font-size: 12px;
     text-transform: none;
+}
+
+.verus-login-controls {
+    display: inline-block;
+    font-size: 12px;
+    text-transform: none;
+    vertical-align: middle;
+}
+
+.verus-login-controls button,
+#verus-login-dialog button,
+#verus-login-link {
+    background: #3165d4;
+    color: white;
+    border: 0;
+    border-radius: 3px;
+    padding: 8px 10px;
+    cursor: pointer;
+    font: inherit;
+}
+
+#verus-session-status {
+    display: block;
+    max-width: 260px;
+}
+
+#verus-login-dialog {
+    width: 320px;
+    max-width: calc(100vw - 60px);
+    border: 1px solid #888;
+    border-radius: 4px;
+    padding: 20px;
+    text-align: center;
+    color: inherit;
+    background: inherit;
+}
+
+#verus-login-dialog::backdrop {
+    background: rgb(0 0 0 / 60%);
+}
+
+#verus-login-qr {
+    max-width: 100%;
+    height: auto;
+}
+
+#verus-login-link {
+    display: block;
+    text-decoration: none;
+}
+
+#verus-login-link[hidden] {
+    display: none;
+}
+
+#verus-login-close {
+    float: right;
+}
+
+#verus-login-title {
+    clear: both;
+    padding-top: 16px;
+}
+
+#verus-account-address {
+    overflow-wrap: anywhere;
+    font-size: 12px;
+}
+
+.verus-premium {
+    border-top: 1px solid #888;
+    padding-top: 8px;
+    margin-top: 20px;
+}
+
+#verus-login-dialog button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
 }
 
 #cache-updated{
@@ -36,10 +162,52 @@ body {
     color: #444;
     background-color: white;
     border: 1px solid lightgray;
-    padding: 8px 10px;
+    padding: 0;
     border-radius: 3px;
     display: inline-block;
+    vertical-align: middle;
+    max-width: 100%;
+    box-sizing: border-box;
+    cursor: pointer;
+}
+
+#cache-updated[open] {
     vertical-align: top;
+}
+
+#cache-updated summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 30px;
+    padding: 0 10px;
+    line-height: 16px;
+    list-style: none;
+    cursor: pointer;
+}
+
+#cache-updated summary::-webkit-details-marker {
+    display: none;
+}
+
+.cache-summary-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.cache-toggle-icon {
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+#cache-updated[open] .cache-toggle-icon {
+    transform: rotate(180deg);
+}
+
+.cache-status-details {
+    padding: 8px 10px;
+    overflow-wrap: anywhere;
 }
 .cache-out-of-sync{
     border: 1px solid orange !important;
@@ -269,6 +437,95 @@ right: 100px;
     /* height: 20px; */
 }
 
+.pbaas-balance-search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+#pbaas-address-balance-form label {
+    display: block;
+}
+
+.pbaas-balance-search .card-input {
+    flex: 1;
+    width: 100%;
+    min-width: 0;
+    margin-bottom: 0;
+}
+
+.pbaas-balance-currency {
+    margin-top: 12px;
+}
+
+.pbaas-balance-currency + .pbaas-balance-currency {
+    margin-top: 24px;
+}
+
+.pbaas-balance-currency > .card-row-wrapper:first-child {
+    border-bottom: 1px solid lightgray;
+    padding-bottom: 4px;
+    margin-bottom: 4px;
+}
+
+.pbaas-balance-currency > .card-row-wrapper:last-child {
+    margin-top: 12px;
+    border-top: 1px solid lightgray;
+    padding-top: 4px;
+}
+
+.pbaas-balance-currency .card-row-wrapper {
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.pbaas-balance-currency .card-row-item {
+    overflow-wrap: anywhere;
+}
+
+.pbaas-balance-currency-title {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.pbaas-balance-currency-title img {
+    flex-shrink: 0;
+}
+
+.pbaas-balance-amount {
+    flex-shrink: 0;
+    white-space: nowrap;
+}
+
+.pbaas-balance-currency .pbaas-balance-value-row,
+.pbaas-balance-grand-total {
+    display: grid;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.5fr) minmax(0, 1fr);
+}
+
+.pbaas-balance-grand-total {
+    gap: 8px;
+    margin-top: 24px;
+    border-top: 1px solid lightgray;
+    padding-top: 4px;
+    font-weight: bold;
+}
+
+.pbaas-balance-value-row > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    white-space: normal;
+}
+
+.pbaas-balance-usd {
+    text-align: right;
+}
+
+.pbaas-balance-value-row .pbaas-balance-amount {
+    text-align: right;
+}
+
 .bottom {
     padding: 10px;
     margin-left: 320px;
@@ -289,10 +546,24 @@ right: 100px;
     position: relative;
 }
 
+.onchain-chart {
+    position: relative;
+    height: 190px;
+}
+
+.onchain-chart-note {
+    font-size: 12px;
+    margin: 6px 0;
+}
+
 .graph-group {
     position: relative;
     width: 100%;
     height: 220px;
+}
+
+.onchain-graph-group {
+    height: auto;
 }
 
 .graph-y-axis {
@@ -396,21 +667,39 @@ right: 100px;
 
 
 /*  mobile view */
-@media only screen and (max-width: 680px) {
-    .side-menu-icon {
-        display: block;
+@media only screen and (max-width: 850px) {
+    .header-main {
+        flex-basis: 100%;
+    }
+    #cache-updated {
+        width: 100%;
+    }
+    .header-actions {
+        width: 100%;
+    }
+    .header-actions .side-menu-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        box-sizing: border-box;
+        height: 32px;
+        width: 42px;
+        margin: 0 auto 0 0;
     }
     .side-menu {
        display: none;
     }
     .side-menu-open {
-        top: 148px;
+        top: 136px;
     }
     .section {
         padding: 10px;
         margin-left: 0px;
     }
     .card {
+        width: 100%;
+        box-sizing: border-box;
         min-height: 0;
     }
     .bottom {

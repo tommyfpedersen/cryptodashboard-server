@@ -2,6 +2,37 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getLatestBlocks, getLatestBlockActivity } from './blockUtils.js';
 
+test('initial activity fetch reports timestamp-based progress and avoids logging normal refreshes', async (t) => {
+    const messages = [];
+    t.mock.method(console, 'log', (message) => messages.push(message));
+    t.mock.method(globalThis, 'fetch', async (url) => {
+        const height = Number(url.split('/').pop());
+        return Response.json({ result: {
+            height, hash: `hash-${height}`, previousblockhash: `hash-${height - 1}`,
+            time: 1_000_000 + height * 30, tx: []
+        } });
+    });
+
+    await getLatestBlockActivity('http://localhost:9009/', 'progress-test', 1440);
+    assert.match(messages[0], /progress-test started: 0\/1441 blocks; timestamp span unavailable/);
+    assert.match(messages[1], /progress-test in progress: 1440\/1441 blocks; timestamp span 0\.50 days/);
+    assert.match(messages[2], /progress-test complete: 1441\/1441 blocks; timestamp span 0\.50 days/);
+    messages.length = 0;
+    await getLatestBlockActivity('http://localhost:9009/', 'progress-test', 1441);
+    assert.deepEqual(messages, []);
+});
+
+test('initial activity progress reports unavailable timestamps without guessing a day count', async (t) => {
+    const messages = [];
+    t.mock.method(console, 'log', (message) => messages.push(message));
+    t.mock.method(globalThis, 'fetch', async (url) => {
+        const height = Number(url.split('/').pop());
+        return Response.json({ result: { height, time: height === 1 ? 1_000_000 : undefined, tx: [] } });
+    });
+    await getLatestBlockActivity('http://localhost:9009/', 'progress-no-time', 1);
+    assert.match(messages.at(-1), /progress-no-time complete: 2\/2 blocks; timestamp span unavailable/);
+});
+
 test('block totals combine reward and normal transaction outputs', async (t) => {
     t.mock.method(globalThis, 'fetch', async () => Response.json({ result: {
         height: 123,

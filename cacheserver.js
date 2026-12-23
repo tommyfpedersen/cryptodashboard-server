@@ -6,6 +6,7 @@ console.log("cache server running");
 
 let syncTroubleThreshold = 1000 * 60 * 10;
 let syncTimeInterval = 120000;
+const refreshWarningDelay = 60 * 60 * 1000;
 
 let pbaasStatusArray = [];
 let blockchainOutofsync = false;
@@ -23,6 +24,9 @@ async function fetchAndUpdateData() {
     return;
   }
   updateInProgress = true;
+  const warningTimer = setTimeout(() => {
+    console.warn("Cache refresh has been running for 60 minutes; waiting for it to finish before starting another refresh");
+  }, refreshWarningDelay);
   try {
     console.log("get blockchain data: ");
     let getTime = Date.now();
@@ -99,6 +103,7 @@ async function fetchAndUpdateData() {
   } catch (error) {
     console.error("Error in fetchAndUpdateData; keeping the previous cache:", error);
   } finally {
+    clearTimeout(warningTimer);
     updateInProgress = false;
   }
 }

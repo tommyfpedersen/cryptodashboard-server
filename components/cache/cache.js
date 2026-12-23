@@ -34,6 +34,7 @@ export async function readFromCache(fileName) {
 
     resultParsed.outofsync = Date.now() > (Number(cachetimestamp) + (5*60000)) ? true : false;
     resultParsed.cachetimestamp = new Date(Number(cachetimestamp)).toLocaleString();
+    resultParsed.cacheTimestampMs = Number(cachetimestamp);
 
     // Calculate the time difference
     let now = Date.now();

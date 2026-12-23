@@ -87,6 +87,38 @@ test('offline PBaaS networks are only probed for health, not fetched for card da
     assert.ok(Object.values(data.networkStatus).every((online) => online === false));
 });
 
+test('online network activity includes the time its block tip was checked', async (t) => {
+    const checkedAt = 10_000_000;
+    t.mock.method(Date, 'now', () => checkedAt);
+    t.mock.method(globalThis, 'fetch', async (url) => {
+        const path = String(url);
+        let result;
+        if (path.includes('/mining/getmininginfo')) {
+            result = { blocks: 0, networkhashps: 1, stakingsupply: 100, averageblockfees: 0 };
+        } else if (path.includes('/multichain/getcurrency/')) {
+            result = { blocktime: 60 };
+        } else if (path.includes('/blockchain/coinsupply/')) {
+            result = { result: 'success', total: 1000 };
+        } else if (path.includes('/network/getpeerinfo/')) {
+            result = [{ lastsend: 10000 }];
+        } else if (path.includes('/mining/getblocksubsidy/')) {
+            result = { miner: 1 };
+        } else if (path.includes('/blockchain/getblock/')) {
+            result = { height: 0, hash: 'block-0', time: 10000, tx: [{ txid: 'tx-0', vin: [{ coinbase: 'reward' }], vout: [{ value: 1 }] }] };
+        } else if (path.includes('/blockchain/getmempoolinfo')) {
+            result = { size: 0, bytes: 0, usage: 0 };
+        } else {
+            throw new Error(`Unexpected request: ${path}`);
+        }
+        return Response.json({ result });
+    });
+    const status = Object.fromEntries(getPbaasConfig().map((config) => [config.name, config.name === 'VRSC']));
+    const { pbaasList } = await getAllPbaas([], status);
+    assert.equal(pbaasList.length, 1);
+    assert.equal(pbaasList[0].activityAsOfMs, checkedAt);
+    assert.equal(pbaasList[0].latestBlocks[0].txCount, 1);
+});
+
 test('detailed health failures propagate instead of reporting all networks offline', async (t) => {
     t.mock.method(console, 'warn', () => {});
     for (const response of [

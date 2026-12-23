@@ -6,7 +6,7 @@ import hbs from 'hbs';
 import { shortenHash, shortenAddress, isCopyableAddress, isFeePoolAddress } from '../../utils/stringUtil.js';
 
 async function loadModule(url, imports, globals = {}) {
-  const context = createContext({ Date, console, ...globals });
+  const context = createContext({ Date, console, setTimeout: () => ({}), clearTimeout: () => {}, ...globals });
   const module = new SourceTextModule(await readFile(url, 'utf8'), { context });
   await module.link((specifier) => {
     const exports = imports[specifier];
@@ -53,6 +53,7 @@ test('refreshes retain cache beyond 80 seconds and mark data stale after five mi
     assert.equal(await cache.isCacheReady(), true);
     const data = await cache.readFromCache('cache.json');
     assert.equal(data.pbaasList[0].blockheight, 123);
+    assert.equal(data.cacheTimestampMs, 1_000_000);
     assert.equal(data.outofsync, elapsed > 300_000);
   }
 });
@@ -75,6 +76,8 @@ test('failed cache updates and cache server restarts preserve the last successfu
   let update;
   let failure = 'throw';
   const errors = [];
+  const timers = [];
+  const clearedTimers = [];
   await loadModule(new URL('../../cacheserver.js', import.meta.url), {
     './components/cache/cache.js': { writeToCache: cache.writeToCache },
     './components/data/fetchBlockchainData.js': {
@@ -85,13 +88,16 @@ test('failed cache updates and cache server restarts preserve the last successfu
     }
   }, {
     console: { log() {}, error: (...args) => errors.push(args) },
-    setInterval: (callback) => { update = callback; }
+    setInterval: (callback) => { update = callback; },
+    setTimeout: () => { const timer = {}; timers.push(timer); return timer; },
+    clearTimeout: (timer) => clearedTimers.push(timer)
   });
   assert.deepEqual([...client.values], snapshot);
   failure = 'empty';
   await update();
   assert.deepEqual([...client.values], snapshot);
   assert.equal(errors.length, 2);
+  assert.deepEqual(clearedTimers, timers);
   assert.equal(await cache.isCacheReady(), true);
 
   client.values.set('fetchingerror', 'true');
@@ -104,7 +110,35 @@ test('stale cache renders an explicit warning while fresh cache does not', async
   const stale = render({ outofsync: true, timeAgo: '6 minutes ago' });
   assert.match(stale, /class="cache-out-of-sync"/);
   assert.match(stale, /Showing last successful data/);
+  assert.match(stale, /Updated 6 minutes ago \(delayed\)/);
   assert.doesNotMatch(render({ outofsync: false, timeAgo: '1 minute ago' }), /Showing last successful data/);
+});
+
+test('header displays update information and network warnings without a separate status card', async () => {
+  const render = hbs.handlebars.compile(await readFile(new URL('../../views/partials/header.hbs', import.meta.url), 'utf8'));
+  const html = render({
+    timeAgo: '2 minutes ago',
+    blockchainOutofsync: true,
+    pbaasStatusList: [
+      { outofsync: true, message: 'CHIPS blockchain data may be out of sync', currentBlock: 123 },
+      { outofsync: false, message: 'Healthy network message' }
+    ],
+    networkStatus: { VRSC: true, vARRR: false }
+  });
+  assert.match(html, /Updated 2 minutes ago/);
+  assert.match(html, /CHIPS blockchain data may be out of sync \(123\)/);
+  assert.match(html, /vARRR Network Offline/);
+  assert.match(html, /class="cache-out-of-sync"/);
+  assert.doesNotMatch(html, /Healthy network message|VRSC Network Offline/);
+  const main = await readFile(new URL('../../views/main.hbs', import.meta.url), 'utf8');
+  assert.match(html, /id="cache-updated"/);
+  assert.match(html, /<details id="cache-updated"[^>]*>/);
+  assert.doesNotMatch(html, /<details[^>]*\bopen\b/);
+  assert.match(html, /\(sync warning\).*?\(vARRR offline\)/);
+  const details = html.match(/<details id="cache-updated"[\s\S]*?<\/details>/)[0];
+  assert.match(details, /CHIPS blockchain data may be out of sync \(123\)/);
+  assert.match(details, /vARRR Network Offline/);
+  assert.doesNotMatch(main, /{{> statusCard}}/);
 });
 
 test('a chain going offline is removed from cached synchronization output', async () => {
@@ -131,6 +165,8 @@ test('cache refreshes do not overlap when fetching takes longer than the interva
   let update;
   let release;
   let calls = 0;
+  const timers = [];
+  const clearedTimers = [];
   const pending = new Promise((resolve) => { release = resolve; });
   const warnings = [];
   await loadModule(new URL('../../cacheserver.js', import.meta.url), {
@@ -144,16 +180,67 @@ test('cache refreshes do not overlap when fetching takes longer than the interva
     }
   }, {
     console: { log() {}, error() {}, warn: (message) => warnings.push(message) },
-    setInterval: (callback) => { update = callback; }
+    setInterval: (callback) => { update = callback; },
+    setTimeout: (callback, delay) => {
+      const timer = { callback, delay };
+      timers.push(timer);
+      return timer;
+    },
+    clearTimeout: (timer) => clearedTimers.push(timer)
   });
+  assert.equal(timers[0].delay, 60 * 60 * 1000);
+  assert.equal(clearedTimers[0], timers[0]);
   const running = update();
   await update();
   assert.equal(calls, 2);
   assert.equal(warnings.length, 1);
+  assert.equal(timers.length, 2);
+  assert.equal(timers[1].delay, 60 * 60 * 1000);
+  timers[1].callback();
+  assert.match(warnings[1], /60 minutes/);
+  await update();
+  assert.equal(calls, 2);
   release();
   await running;
+  assert.equal(clearedTimers[1], timers[1]);
   await update();
   assert.equal(calls, 3);
+});
+
+test('the 60-minute warning also applies to the initial refresh', async () => {
+  let release;
+  let warningTimer;
+  let timerReady;
+  let intervalStarted = false;
+  const warnings = [];
+  const pending = new Promise((resolve) => { release = resolve; });
+  const timerScheduled = new Promise((resolve) => { timerReady = resolve; });
+  const loading = loadModule(new URL('../../cacheserver.js', import.meta.url), {
+    './components/cache/cache.js': { writeToCache: async () => {} },
+    './components/data/fetchBlockchainData.js': {
+      getBlockchainData: async () => { await pending; return { pbaasList: [] }; }
+    }
+  }, {
+    console: { log() {}, error() {}, warn: (message) => warnings.push(message) },
+    setTimeout: (callback, delay) => {
+      warningTimer = { callback, delay };
+      timerReady();
+      return warningTimer;
+    },
+    clearTimeout: () => {},
+    setInterval: () => { intervalStarted = true; }
+  });
+  await Promise.race([timerScheduled, loading]);
+  try {
+    assert.equal(warningTimer.delay, 60 * 60 * 1000);
+    warningTimer.callback();
+    assert.match(warnings[0], /60 minutes/);
+    assert.equal(intervalStarted, false);
+  } finally {
+    release();
+    await loading;
+  }
+  assert.equal(intervalStarted, true);
 });
 
 test('compact hashes show four characters at each end and copy the full hash', async () => {
