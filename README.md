@@ -31,7 +31,7 @@ Use HTTPS and `NODE_ENV=production` in production to enable Secure cookies. Logi
 
 Login is optional and does not change dashboard access or sync card settings between devices. With login unconfigured, the dashboard still works and clicking login displays a configuration error. The copied `collections/` folder is reference material and is not served or imported by the dashboard.
 
-Click your verified VerusID in the header to open the account overlay and log out. Each time it opens, the overlay fetches the VRSC balance held directly by your verified i-address on the VRSC network, using `API_BASE_URL`, with a ten-second balance lookup timeout. PBaaS balance searches retain their five-second per-request timeout; login and premium-verification timeouts are unchanged. This does not include other wallet addresses or shielded funds. Lookup failures are shown explicitly without preventing logout.
+Click your verified VerusID in the header to open the account overlay and log out. Each time it opens, the overlay fetches the VRSC balance held directly by your verified i-address on the VRSC network, using `API_BASE_URL`. This does not include other wallet addresses or shielded funds. Lookup failures are shown explicitly without preventing logout.
 
 The account overlay shows premium status, remaining days/hours/minutes, and **Subscription history** with paid amounts, period dates and status. **Buy premium** appears only when checkout is enabled, no purchased subscription time remains, and there is no resumable pending checkout. Paused or scheduled subscriptions still suppress buying: use **Refresh status** instead. Pending payments/checkouts can be reopened directly from the account after re-login, without copying an order ID or creating another invoice.
 

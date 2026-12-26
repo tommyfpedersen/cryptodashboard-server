@@ -209,9 +209,7 @@ export function createVerusLoginRouter({
         if (!identity) return;
         try {
             const config = getCurrenciesConfig().find((item) => item.blockchain === 'VRSC');
-            const balances = await getAddressCurrencyBalances(rpcBaseUrl, config.networkId, identity.iaddress, {
-                fetchImpl, timeoutMs: 10000
-            });
+            const balances = await getAddressCurrencyBalances(rpcBaseUrl, config.networkId, identity.iaddress, { fetchImpl });
             const balance = Object.hasOwn(balances, config.nativeCurrencyId) ? balances[config.nativeCurrencyId] : 0;
             return res.json({ success: true, data: { balance } });
         } catch (error) {

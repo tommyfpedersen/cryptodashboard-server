@@ -35,8 +35,7 @@ function rpcFixture(balances = {}, names = { [vrsc]: 'VRSC', [chips]: 'CHIPS' })
     };
 }
 
-test('all configured chains are searched and currencies group by ID with exact totals and chain amounts', async (t) => {
-    const timeout = t.mock.method(AbortSignal, 'timeout');
+test('all configured chains are searched and currencies group by ID with exact totals and chain amounts', async () => {
     const fixture = rpcFixture({
         vrsc: { [vrsc]: 0.1, [chips]: 0, 'new-token': 0.00000001 },
         chips: { [vrsc]: 0.2, [chips]: 12 },
@@ -69,8 +68,6 @@ test('all configured chains are searched and currencies group by ID with exact t
     ]);
     assert.equal(fixture.requests.filter(({ url }) => url.includes('getcurrency')).length, 4);
     assert.ok(fixture.requests.every(({ options }) => options.signal instanceof AbortSignal));
-    assert.ok(fixture.requests.every(({ options }) =>
-        timeout.mock.calls.find(call => call.result === options.signal).arguments[0] === 5000));
 });
 
 test('unavailable or malformed chains are excluded explicitly and missing currency names retain balances by ID', async (t) => {

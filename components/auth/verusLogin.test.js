@@ -584,7 +584,6 @@ test('logging out while a payment is being verified prevents recording it', asyn
 });
 
 test('account balance uses the verified i-address on VRSC and accepts real zero balances', async (t) => {
-    const timeout = t.mock.method(AbortSignal, 'timeout');
     const service = await fixture(t);
     assert.equal((await service.request('/balance')).status, 401);
     assert.equal(service.requests.length, 0);
@@ -600,9 +599,6 @@ test('account balance uses the verified i-address on VRSC and accepts real zero 
     const rpcRequest = service.requests.at(-1);
     assert.equal(rpcRequest.url, 'https://rpc.example/api/vrsc/addressindex/getaddressbalance/i-test');
     assert.ok(rpcRequest.init.signal instanceof AbortSignal);
-    assert.equal(timeout.mock.calls.find(call => call.result === rpcRequest.init.signal).arguments[0], 10000);
-    const sessionRequest = service.requests.find(request => request.url.endsWith('/verify-session'));
-    assert.equal(timeout.mock.calls.find(call => call.result === sessionRequest.init.signal).arguments[0], 5000);
     assert.equal(rpcRequest.init.headers, undefined);
     for (const currencybalance of [{}, { otherCurrency: 10 }, { i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV: 0 }]) {
         service.setBalance(() => Response.json({ result: { currencybalance } }));
