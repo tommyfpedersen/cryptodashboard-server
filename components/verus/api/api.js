@@ -14,11 +14,11 @@ export async function getDetailedHealth(rpcBaseUrl) {
     return payload.networks;
 }
 
-export async function getAddressCurrencyBalances(rpcBaseUrl, networkId, address, { fetchImpl = fetch } = {}) {
+export async function getAddressCurrencyBalances(rpcBaseUrl, networkId, address, { fetchImpl = fetch, timeoutMs = 5000 } = {}) {
     if (!rpcBaseUrl) throw new Error('Address balance lookup requires API_BASE_URL');
     const url = new URL(`${networkId}/addressindex/getaddressbalance/${encodeURIComponent(address)}`,
         rpcBaseUrl.endsWith('/') ? rpcBaseUrl : `${rpcBaseUrl}/`);
-    const response = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(5000) });
+    const response = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(timeoutMs) });
     if (!response.ok) throw new Error(`Balance lookup returned HTTP ${response.status}`);
     const payload = await response.json();
     const balances = payload?.result?.currencybalance;

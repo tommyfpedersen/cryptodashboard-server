@@ -18,9 +18,20 @@ import { writeToCache, readFromCache, isCacheReady } from './components/cache/ca
 import { createActivityRouter, prepareDashboardActivity } from './components/cache/activity.js';
 import { createVerusLoginRouter } from './components/auth/verusLogin.js';
 import { createPbaasAddressBalanceRouter } from './components/verus/currencies/pbaasAddressBalance.js';
+import redisClient from './redisClient.js';
+import { createPremiumOrderStore } from './components/auth/premiumOrders.js';
+import { startPremiumPaymentRechecks } from './components/auth/premiumPaymentRechecks.js';
+import { createPremiumPaidOrderStore } from './components/auth/premiumPaidOrders.js';
 
-app.use('/auth', createVerusLoginRouter());
-app.use('/pbaas-address-balance', createPbaasAddressBalanceRouter({ readPriceCache: readFromCache }));
+const premiumOrderStore = createPremiumOrderStore(redisClient);
+const premiumPaidOrderStore = createPremiumPaidOrderStore(redisClient);
+const verusLoginRouter = createVerusLoginRouter({
+  readPriceCache: readFromCache,
+  premiumOrderStore, premiumPaidOrderStore
+});
+app.use('/auth', verusLoginRouter);
+app.use('/pbaas-address-balance', verusLoginRouter.requirePremium,
+  createPbaasAddressBalanceRouter({ readPriceCache: readFromCache }));
 
 import { getCoingeckoPrice } from './components/coingecko/coingecko.js';
 import { getThreeFoldNodeArray } from './components/threefold/threefold.js';
@@ -445,7 +456,15 @@ app.use(express.static(path.join(__dirname, 'public'), {
 }));
 
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Example app listening on port ${PORT}`)
+  if (process.env.PREMIUM_PAYMENT_RECHECKS_ENABLED === 'true') {
+    const stopRechecks = startPremiumPaymentRechecks({ store: premiumOrderStore,
+      ...(process.env.PREMIUM_CHECKOUT_ENABLED === 'true' ? { paidOrderStore: premiumPaidOrderStore } : {}) });
+    server.once('close', () => { void stopRechecks(); });
+    console.log(process.env.PREMIUM_CHECKOUT_ENABLED === 'true'
+      ? 'Premium monitoring and new payable-order activation enabled'
+      : 'Premium payment rechecks enabled; premium activation remains disabled');
+  }
 })
 

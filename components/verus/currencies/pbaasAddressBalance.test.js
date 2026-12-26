@@ -35,7 +35,8 @@ function rpcFixture(balances = {}, names = { [vrsc]: 'VRSC', [chips]: 'CHIPS' })
     };
 }
 
-test('all configured chains are searched and currencies group by ID with exact totals and chain amounts', async () => {
+test('all configured chains are searched and currencies group by ID with exact totals and chain amounts', async (t) => {
+    const timeout = t.mock.method(AbortSignal, 'timeout');
     const fixture = rpcFixture({
         vrsc: { [vrsc]: 0.1, [chips]: 0, 'new-token': 0.00000001 },
         chips: { [vrsc]: 0.2, [chips]: 12 },
@@ -68,6 +69,8 @@ test('all configured chains are searched and currencies group by ID with exact t
     ]);
     assert.equal(fixture.requests.filter(({ url }) => url.includes('getcurrency')).length, 4);
     assert.ok(fixture.requests.every(({ options }) => options.signal instanceof AbortSignal));
+    assert.ok(fixture.requests.every(({ options }) =>
+        timeout.mock.calls.find(call => call.result === options.signal).arguments[0] === 5000));
 });
 
 test('unavailable or malformed chains are excluded explicitly and missing currency names retain balances by ID', async (t) => {
@@ -107,7 +110,7 @@ async function serverFixture(t, options) {
     return `http://127.0.0.1:${server.address().port}/pbaas-address-balance`;
 }
 
-test('public endpoint renders partial subtotals, escapes currency names and omits the searched address', async (t) => {
+test('balance endpoint renders partial subtotals, escapes currency names and omits the searched address', async (t) => {
     t.mock.method(console, 'warn', () => {});
     const fixture = rpcFixture({
         vrsc: { [vrsc]: 3 }, chips: new Error('offline'), vdex: { [vrsc]: 2 }
@@ -247,8 +250,14 @@ test('Premium card renders after Stats and before chain cards, with a named addr
 
 const browserSource = await readFile(new URL('../../../public/main-004.js', import.meta.url), 'utf8');
 
-function browserFixture(responses) {
+function browserFixture(responses, accessResponse) {
     const elements = new Map();
+    const events = new Map();
+    const timers = new Map();
+    let timerId = 0;
+    let access = accessResponse ?? (() => Response.json({ success: true, data: {
+        premiumActive: true, expiresAt: Date.now() + 120000, checkoutAvailable: true
+    } }));
     function element(id) {
         if (!elements.has(id)) {
             const events = {};
@@ -256,7 +265,8 @@ function browserFixture(responses) {
                 value: '', textContent: '', disabled: false, hidden: false, attributes: {}, children: [],
                 querySelector: (selector) => element(selector),
                 addEventListener(name, callback) { events[name] = callback; },
-                fire() { return events.submit({ preventDefault() {} }); },
+                fire(name = 'submit') { return events[name]({ preventDefault() {} }); },
+                click() { this.clicks = (this.clicks ?? 0) + 1; },
                 replaceChildren(...children) { this.children = children; },
                 setAttribute(name, value) { this.attributes[name] = value; }
             });
@@ -266,25 +276,38 @@ function browserFixture(responses) {
     const requests = [];
     runInNewContext(`${browserSource}\ninitPbaasAddressBalance();`, {
         AbortController, encodeURIComponent,
+        setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id; },
+        clearTimeout(id) { timers.delete(id); },
         console: { error() {} },
         document: {
+            addEventListener(name, listener) { events.set(name, listener); },
+            visibilityState: 'visible',
             querySelector: element,
             createElement() {
                 return { set innerHTML(html) { this.content = { html }; } };
             }
         },
         fetch: async (url, options) => {
+            if (url === '/auth/premium-access') return access(options);
             requests.push({ url, options });
             assert.ok(responses.length, `Unexpected request: ${url}`);
             return responses.shift();
         }
     });
     return {
+        ready: new Promise(resolve => setImmediate(resolve)),
+        setAccess(callback) { access = callback; },
+        async sessionChanged() { events.get('verus-session-changed')(); await new Promise(resolve => setImmediate(resolve)); },
+        refreshAccess: () => events.get('verus-premium-changed')(),
+        timers,
         requests,
         form: element('#pbaas-address-balance-form'),
         input: element('input'), button: element('button'),
         status: element('#pbaas-address-balance-status'), results: element('#pbaas-address-balance-results'),
-        hint: element('#pbaas-address-balance-hint')
+        hint: element('#pbaas-address-balance-hint'),
+        content: element('#pbaas-address-balance-content'), lock: element('#pbaas-address-balance-lock'),
+        accessStatus: element('#pbaas-address-balance-access-status'),
+        accountButton: element('#pbaas-address-balance-account'), loginButton: element('#verus-login-button')
     };
 }
 
@@ -294,6 +317,7 @@ test('card search encodes input, renders results and clears old totals on errors
         Response.json({ error: 'Chains unavailable.' }, { status: 503 }),
         Response.json({})
     ]);
+    await ui.ready;
     assert.equal(ui.hint.hidden, false);
     ui.input.value = '   ';
     await ui.form.fire();
@@ -320,6 +344,7 @@ test('new searches cancel older requests without allowing late totals or errors 
     let finish;
     const pending = new Promise((resolve) => { finish = resolve; });
     const ui = browserFixture([pending, Response.json({ html: 'new balances' })]);
+    await ui.ready;
     ui.input.value = 'Alice@';
     const first = ui.form.fire();
     assert.equal(ui.button.disabled, true);
@@ -332,4 +357,108 @@ test('new searches cancel older requests without allowing late totals or errors 
     assert.equal(ui.results.children[0].html, 'new balances');
     assert.equal(ui.status.textContent, '');
     assert.equal(ui.button.disabled, false);
+});
+
+test('logged-out, expired, suspended, disabled and unknown access keep the card locked', async () => {
+    const responses = [
+        () => Response.json({ success: false, error: 'Not logged in.' }, { status: 401 }),
+        () => Response.json({ success: true, data: { premiumActive: false, expiresAt: null, checkoutAvailable: true } }),
+        () => Response.json({ success: true, data: { premiumActive: true, expiresAt: Date.now() - 1, checkoutAvailable: true } }),
+        () => Response.json({ success: true, data: { premiumActive: false, expiresAt: null, checkoutAvailable: false } }),
+        () => Response.json({ success: false, error: 'Premium verification unavailable.' }, { status: 503 }),
+        () => Response.json({ success: true, data: { premiumActive: true, expiresAt: null, checkoutAvailable: true } })
+    ];
+    for (const response of responses) {
+        const ui = browserFixture([], response);
+        await ui.ready;
+        assert.equal(ui.content.hidden, true);
+        assert.equal(ui.lock.hidden, false);
+        assert.equal(ui.input.disabled, true);
+        assert.notEqual(ui.accessStatus.textContent, 'Checking premium access...');
+        ui.input.value = 'Alice@';
+        await ui.form.fire();
+        assert.equal(ui.requests.length, 0);
+        assert.equal(ui.timers.size, 0);
+        await ui.accountButton.fire('click');
+        assert.equal(ui.loginButton.clicks, 1);
+    }
+});
+
+test('logout clears the address and aborts pending results before a new account can see them', async () => {
+    let finish;
+    const pending = new Promise(resolve => { finish = resolve; });
+    const ui = browserFixture([pending]);
+    await ui.ready;
+    ui.input.value = 'Alice@';
+    const search = ui.form.fire();
+    ui.setAccess(() => Response.json({ success: false, error: 'Not logged in.' }, { status: 401 }));
+    await ui.sessionChanged();
+    finish(Response.json({ html: 'previous account balances' }));
+    await search;
+    assert.equal(ui.requests[0].options.signal.aborted, true);
+    assert.equal(ui.input.value, '');
+    assert.equal(ui.content.hidden, true);
+    assert.deepEqual(ui.results.children, []);
+    assert.match(ui.accessStatus.textContent, /Log in with your VerusID/);
+});
+
+test('server denial clears protected balances and a fresh premium check unlocks the card again', async () => {
+    const ui = browserFixture([
+        Response.json({ html: 'balances' }),
+        Response.json({ success: false, error: 'An active premium subscription is required.' }, { status: 403 })
+    ]);
+    await ui.ready;
+    ui.input.value = 'Alice@';
+    await ui.form.fire();
+    assert.equal(ui.results.children[0].html, 'balances');
+    await ui.form.fire();
+    assert.equal(ui.content.hidden, true);
+    assert.equal(ui.button.disabled, true);
+    assert.deepEqual(ui.results.children, []);
+    assert.match(ui.accessStatus.textContent, /active premium/);
+    await ui.refreshAccess();
+    assert.equal(ui.content.hidden, false);
+    assert.equal(ui.input.disabled, false);
+    assert.equal(ui.button.disabled, false);
+});
+
+test('periodic premium checks clear previously displayed balances when verification is suspended', async () => {
+    const ui = browserFixture([Response.json({ html: 'balances' })]);
+    await ui.ready;
+    ui.input.value = 'Alice@';
+    await ui.form.fire();
+    ui.setAccess(() => Response.json({ success: true, data: {
+        premiumActive: false, expiresAt: null, checkoutAvailable: true
+    } }));
+    const timer = [...ui.timers.values()][0];
+    assert.equal(timer.delay, 60000);
+    timer.callback();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.content.hidden, true);
+    assert.deepEqual(ui.results.children, []);
+    assert.equal(ui.requests.length, 1);
+});
+
+test('a stalled premium recheck locks cached results after ten seconds and ignores a late success', async () => {
+    const ui = browserFixture([Response.json({ html: 'balances' })]);
+    await ui.ready;
+    ui.input.value = 'Alice@';
+    await ui.form.fire();
+    let finish;
+    let signal;
+    const pending = new Promise(resolve => { finish = resolve; });
+    ui.setAccess(options => { signal = options.signal; return pending; });
+    [...ui.timers.values()][0].callback();
+    const timeout = [...ui.timers.values()].find(timer => timer.delay === 10000);
+    assert.ok(timeout);
+    timeout.callback();
+    assert.equal(signal.aborted, true);
+    assert.equal(ui.content.hidden, true);
+    assert.deepEqual(ui.results.children, []);
+    assert.match(ui.accessStatus.textContent, /timed out/);
+    finish(Response.json({ success: true, data: {
+        premiumActive: true, expiresAt: Date.now() + 120000, checkoutAvailable: true
+    } }));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.content.hidden, true);
 });

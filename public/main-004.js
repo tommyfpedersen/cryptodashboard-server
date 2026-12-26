@@ -245,9 +245,101 @@ function initPbaasAddressBalance() {
   const status = document.querySelector("#pbaas-address-balance-status");
   const results = document.querySelector("#pbaas-address-balance-results");
   const hint = document.querySelector("#pbaas-address-balance-hint");
+  const content = document.querySelector("#pbaas-address-balance-content");
+  const lockView = document.querySelector("#pbaas-address-balance-lock");
+  const accessStatus = document.querySelector("#pbaas-address-balance-access-status");
+  const accountButton = document.querySelector("#pbaas-address-balance-account");
   let controller;
+  let accessController;
+  let refreshTimer;
+  let premiumActive = false;
+  let expiresAt = null;
+  function lock(message) {
+    premiumActive = false;
+    clearTimeout(refreshTimer);
+    controller?.abort();
+    content.hidden = true;
+    lockView.hidden = false;
+    input.disabled = true;
+    button.disabled = true;
+    results.replaceChildren();
+    results.setAttribute("aria-busy", "false");
+    status.textContent = "";
+    hint.hidden = false;
+    accessStatus.textContent = message;
+  }
+  async function refreshAccess() {
+    accessController?.abort();
+    accessController = new AbortController();
+    const checkingController = accessController;
+    const { signal } = accessController;
+    const timeout = setTimeout(() => {
+      if (signal.aborted) return;
+      checkingController.abort();
+      console.error("PBaaS premium access check timed out.");
+      lock(premiumActive && expiresAt <= Date.now()
+        ? "Your premium subscription has expired. Open your account to renew."
+        : "Premium access check timed out. Open your account to retry.");
+    }, premiumActive ? Math.max(0, Math.min(10000, expiresAt - Date.now())) : 10000);
+    try {
+      const response = await fetch("/auth/premium-access", { credentials: "same-origin", cache: "no-store", signal });
+      const result = await response.json();
+      if (signal.aborted) return;
+      if (response.status === 401) {
+        lock("Log in with your VerusID to use this premium tool.");
+        return;
+      }
+      if (!response.ok || result.success !== true) throw new Error(result.error || "Premium access unavailable.");
+      const data = result.data;
+      if (typeof data?.premiumActive !== "boolean" || typeof data.checkoutAvailable !== "boolean" ||
+          (data.premiumActive ? !Number.isSafeInteger(data.expiresAt) : data.expiresAt !== null)) {
+        throw new Error("Invalid premium access response.");
+      }
+      if (!data.checkoutAvailable) {
+        lock("Premium tools are currently unavailable.");
+        return;
+      }
+      if (!data.premiumActive || data.expiresAt <= Date.now()) {
+        lock("An active premium subscription is required. Open your account to check or buy premium.");
+        return;
+      }
+      if (!premiumActive) button.disabled = false;
+      premiumActive = true;
+      expiresAt = data.expiresAt;
+      input.disabled = false;
+      content.hidden = false;
+      lockView.hidden = true;
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        if (expiresAt <= Date.now()) lock("Your premium subscription has expired. Open your account to renew.");
+        refreshAccess();
+      }, Math.max(0, Math.min(60000, expiresAt - Date.now())));
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error("PBaaS premium access check failed:", error);
+      lock(error.message || "Premium access unavailable.");
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  accountButton.addEventListener("click", () => document.querySelector("#verus-login-button").click());
+  document.addEventListener("verus-session-changed", () => {
+    lock("Checking premium access...");
+    input.value = "";
+    refreshAccess();
+  });
+  document.addEventListener("verus-premium-changed", refreshAccess);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") refreshAccess();
+  });
+  lock("Checking premium access...");
+  refreshAccess();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (!premiumActive || expiresAt <= Date.now()) {
+      lock("An active premium subscription is required. Open your account to check or buy premium.");
+      return;
+    }
     controller?.abort();
     controller = new AbortController();
     const { signal } = controller;
@@ -265,11 +357,16 @@ function initPbaasAddressBalance() {
     results.setAttribute("aria-busy", "true");
     try {
       const response = await fetch(`/pbaas-address-balance?address=${encodeURIComponent(address)}`, {
+        credentials: "same-origin",
         cache: "no-store",
         signal,
       });
       const result = await response.json();
       if (signal.aborted) return;
+      if (response.status === 401 || response.status === 403 || result.success === false) {
+        lock(result.error || "Premium access unavailable.");
+        return;
+      }
       if (!response.ok) throw new Error(result.error || "Unable to load PBaaS address balances.");
       if (typeof result.html !== "string") throw new Error("Invalid PBaaS address balance response.");
       const template = document.createElement("template");

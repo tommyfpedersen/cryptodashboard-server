@@ -117,7 +117,8 @@ body {
     background: rgb(0 0 0 / 60%);
 }
 
-#verus-login-qr {
+#verus-login-qr,
+#verus-wallet-test-qr {
     max-width: 100%;
     height: auto;
 }
@@ -145,10 +146,29 @@ body {
     font-size: 12px;
 }
 
+#verus-paid-transaction-id {
+    box-sizing: border-box;
+    width: 100%;
+}
+
 .verus-premium {
     border-top: 1px solid #888;
     padding-top: 8px;
     margin-top: 20px;
+}
+
+.verus-subscription-history {
+    list-style: none;
+    padding: 0;
+}
+
+.verus-subscription-history li {
+    border-top: 1px solid #888;
+    padding: 10px 0;
+}
+
+.verus-subscription-history p {
+    margin: 6px 0;
 }
 
 #verus-login-dialog button:disabled {

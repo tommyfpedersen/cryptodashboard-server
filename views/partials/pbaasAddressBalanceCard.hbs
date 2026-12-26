@@ -3,6 +3,11 @@
     <button class="hide-button">x</button>
     <div class="card-content">
         <div class="card-title">PBaaS Address Balance</div>
+        <div id="pbaas-address-balance-lock">
+            <p id="pbaas-address-balance-access-status" class="card-sub-details" role="status" aria-live="polite">An active premium subscription is required.</p>
+            <button id="pbaas-address-balance-account" type="button" class="activity-list-toggle">Login / Your account</button>
+        </div>
+        <div id="pbaas-address-balance-content" hidden>
         <form id="pbaas-address-balance-form">
             <label class="card-sub-title" for="pbaas-address-balance">Address or VerusID</label>
             <div class="pbaas-balance-search">
@@ -13,5 +18,6 @@
         <p id="pbaas-address-balance-hint" class="card-sub-details">Search all configured PBaaS chains. Transparent balances only.</p>
         <p id="pbaas-address-balance-status" class="card-sub-details" role="status" aria-live="polite"></p>
         <div id="pbaas-address-balance-results"></div>
+        </div>
     </div>
 </div>
