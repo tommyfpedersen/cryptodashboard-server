@@ -135,7 +135,11 @@ export function startPremiumPaymentRechecks(options) {
         try {
             await rechecker.runOnce({ signal: controller.signal });
         } catch (error) {
-            if (!controller.signal.aborted) logger.error('Premium payment recheck cycle failed:', error.name);
+            if (!controller.signal.aborted) {
+                const reason = ['Premium order storage is unavailable', 'Premium payment storage is unavailable']
+                    .includes(error.message) ? error.message : error.name;
+                logger.error('Premium payment recheck cycle failed:', reason);
+            }
         } finally {
             if (!controller.signal.aborted) {
                 timer = setTimeout(() => { pending = tick(); }, paymentRecheckInterval);

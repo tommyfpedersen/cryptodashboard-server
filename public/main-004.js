@@ -15,23 +15,17 @@ function init() {
     settings = JSON.parse(localStorage.getItem("settings"));
   }
 
-  // add settings - hide cards
+  initDashboardPremiumAccess();
+  initDashboardBoards(settings);
   let body = document.querySelector(".body");
 
   if (settings) {
-    settings.cards.forEach((card) => {
-      if (card.visible === false) {
-        let cardElm = document.querySelector("#" + card.cardId);
-        if (cardElm) {
-          cardElm.classList.add("hide");
-        }
-      }
-    });
     if (settings.darkmode === true) {
       enterDarkmode();
     }
   }
   body.classList.remove("hide");
+  dashboardBoards.revealActiveTab();
 
   const cacheStatus = document.querySelector("#cache-updated");
   if (cacheStatus) {
@@ -228,6 +222,7 @@ function init() {
   initGraphButtons();
   initResetLocalStorage();
   initSideMenu();
+  initCardOrder();
   initGraphBarHints();
   initDarkmodeButton();
   initOnchainTransactionCharts();
@@ -250,13 +245,9 @@ function initPbaasAddressBalance() {
   const accessStatus = document.querySelector("#pbaas-address-balance-access-status");
   const accountButton = document.querySelector("#pbaas-address-balance-account");
   let controller;
-  let accessController;
-  let refreshTimer;
   let premiumActive = false;
-  let expiresAt = null;
   function lock(message) {
     premiumActive = false;
-    clearTimeout(refreshTimer);
     controller?.abort();
     content.hidden = true;
     lockView.hidden = false;
@@ -268,76 +259,25 @@ function initPbaasAddressBalance() {
     hint.hidden = false;
     accessStatus.textContent = message;
   }
-  async function refreshAccess() {
-    accessController?.abort();
-    accessController = new AbortController();
-    const checkingController = accessController;
-    const { signal } = accessController;
-    const timeout = setTimeout(() => {
-      if (signal.aborted) return;
-      checkingController.abort();
-      console.error("PBaaS premium access check timed out.");
-      lock(premiumActive && expiresAt <= Date.now()
-        ? "Your premium subscription has expired. Open your account to renew."
-        : "Premium access check timed out. Open your account to retry.");
-    }, premiumActive ? Math.max(0, Math.min(10000, expiresAt - Date.now())) : 10000);
-    try {
-      const response = await fetch("/auth/premium-access", { credentials: "same-origin", cache: "no-store", signal });
-      const result = await response.json();
-      if (signal.aborted) return;
-      if (response.status === 401) {
-        lock("Log in with your VerusID to use this premium tool.");
-        return;
-      }
-      if (!response.ok || result.success !== true) throw new Error(result.error || "Premium access unavailable.");
-      const data = result.data;
-      if (typeof data?.premiumActive !== "boolean" || typeof data.checkoutAvailable !== "boolean" ||
-          (data.premiumActive ? !Number.isSafeInteger(data.expiresAt) : data.expiresAt !== null)) {
-        throw new Error("Invalid premium access response.");
-      }
-      if (!data.checkoutAvailable) {
-        lock("Premium tools are currently unavailable.");
-        return;
-      }
-      if (!data.premiumActive || data.expiresAt <= Date.now()) {
-        lock("An active premium subscription is required. Open your account to check or buy premium.");
-        return;
-      }
-      if (!premiumActive) button.disabled = false;
-      premiumActive = true;
-      expiresAt = data.expiresAt;
-      input.disabled = false;
-      content.hidden = false;
-      lockView.hidden = true;
-      clearTimeout(refreshTimer);
-      refreshTimer = setTimeout(() => {
-        if (expiresAt <= Date.now()) lock("Your premium subscription has expired. Open your account to renew.");
-        refreshAccess();
-      }, Math.max(0, Math.min(60000, expiresAt - Date.now())));
-    } catch (error) {
-      if (signal.aborted) return;
-      console.error("PBaaS premium access check failed:", error);
-      lock(error.message || "Premium access unavailable.");
-    } finally {
-      clearTimeout(timeout);
-    }
-  }
   accountButton.addEventListener("click", () => document.querySelector("#verus-login-button").click());
   document.addEventListener("verus-session-changed", () => {
-    lock("Checking premium access...");
     input.value = "";
-    refreshAccess();
   });
-  document.addEventListener("verus-premium-changed", refreshAccess);
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") refreshAccess();
+  dashboardPremiumAccess.subscribe(access => {
+    if (!access.premiumActive) {
+      lock(access.message);
+      return;
+    }
+    if (!premiumActive) button.disabled = false;
+    premiumActive = true;
+    input.disabled = false;
+    content.hidden = false;
+    lockView.hidden = true;
   });
-  lock("Checking premium access...");
-  refreshAccess();
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!premiumActive || expiresAt <= Date.now()) {
-      lock("An active premium subscription is required. Open your account to check or buy premium.");
+    if (!premiumActive || !dashboardPremiumAccess.isActive()) {
+      dashboardPremiumAccess.lock("An active premium subscription is required. Open your account to check or buy premium.");
       return;
     }
     controller?.abort();
@@ -364,7 +304,7 @@ function initPbaasAddressBalance() {
       const result = await response.json();
       if (signal.aborted) return;
       if (response.status === 401 || response.status === 403 || result.success === false) {
-        lock(result.error || "Premium access unavailable.");
+        dashboardPremiumAccess.lock(result.error || "Premium access unavailable.");
         return;
       }
       if (!response.ok) throw new Error(result.error || "Unable to load PBaaS address balances.");
@@ -680,8 +620,7 @@ function initCardHideButtons() {
       let parentElement = evt.target.parentElement;
       let cardId = parentElement.id;
 
-      let settingsObj = JSON.parse(localStorage.getItem("settings"));
-      let cardsArray = settingsObj.cards;
+      let cardsArray = dashboardBoards.getCards();
       let currentCardIndex = cardsArray.findIndex(
         (item) => item.cardId === cardId,
       );
@@ -698,15 +637,8 @@ function initCardHideButtons() {
         );
       }
 
-      // turn off card and menu item
       cardsArray[currentCardIndex].visible = false;
-      parentElement.classList.add("hide");
-      let menuItemElm = document.querySelector("#menu-" + cardId);
-      let menuItemIconElm = menuItemElm.querySelector(".side-menu-item-icon");
-      menuItemIconElm.classList.remove("side-menu-item-selected");
-
-      // update local storage
-      localStorage.setItem("settings", JSON.stringify(settingsObj));
+      dashboardBoards.setCards(cardsArray);
     });
   });
 }
@@ -788,7 +720,6 @@ function initSideMenu() {
   });
 
   // controls
-  let settings = JSON.parse(localStorage.getItem("settings"));
   let onButton = document.createElement("div");
   let offButton = document.createElement("div");
 
@@ -798,46 +729,11 @@ function initSideMenu() {
   offButton.classList.add("off");
 
   offButton.addEventListener("click", (evt) => {
-    // turn all off
-    settings.cards = [];
-    let sideMenuItemsElmArray = document.querySelectorAll(".side-menu-item");
-
-    sideMenuItemsElmArray.forEach((elm) => {
-      let cleanId = elm.id.replace("menu-", "");
-
-      let newCard = {
-        cardId: cleanId,
-        visible: false,
-      };
-      settings.cards.push(newCard);
-    });
-
-    localStorage.setItem("settings", JSON.stringify(settings));
-    let menuItemIconElms = document.querySelectorAll(".side-menu-item-icon");
-    let cardElms = document.querySelectorAll(".card");
-    menuItemIconElms.forEach((elm) => {
-      elm.classList.remove("side-menu-item-selected");
-    });
-    cardElms.forEach((elm) => {
-      elm.classList.add("hide");
-    });
+    dashboardBoards.setCards([], false);
   });
 
   onButton.addEventListener("click", (evt) => {
-    // turn all on
-    // remove all cards
-    settings.cards = [];
-
-    // update local storage
-    localStorage.setItem("settings", JSON.stringify(settings));
-    let menuItemIconElms = document.querySelectorAll(".side-menu-item-icon");
-    let cardElms = document.querySelectorAll(".card");
-    menuItemIconElms.forEach((elm) => {
-      elm.classList.add("side-menu-item-selected");
-    });
-    cardElms.forEach((elm) => {
-      elm.classList.remove("hide");
-    });
+    dashboardBoards.setCards([], true);
   });
 
   sideMenuElement.append(onButton);
@@ -885,6 +781,10 @@ function initSideMenu() {
           sideMenuTitleElm.append(imageElm);
           sideMenuTitleElm.append(textElm);
         } else if (elm.getAttribute("data-text") !== null) {
+          let svgElm = elm.querySelector("svg");
+          if (svgElm) {
+            sideMenuTitleElm.append(svgElm.cloneNode(true));
+          }
           let textElm = document.createElement("span");
           textElm.innerHTML = elm.getAttribute("data-text");
           sideMenuTitleElm.append(textElm);
@@ -913,8 +813,7 @@ function initSideMenu() {
           // card
           let cardId = sideMenuItem.id.replace("menu-", "");
           let cardElm = document.querySelector("#" + cardId);
-          let settings = JSON.parse(localStorage.getItem("settings"));
-          let cardsArray = settings.cards;
+          let cardsArray = dashboardBoards.getCards();
           let currentCardIndex = cardsArray.findIndex(
             (item) => item.cardId === cardId,
           );
@@ -943,8 +842,7 @@ function initSideMenu() {
             cardElm.classList.remove("hide");
             cardsArray[currentCardIndex].visible = true;
           }
-          // update local storage
-          localStorage.setItem("settings", JSON.stringify(settings));
+          dashboardBoards.setCards(cardsArray);
         });
         // sync with local storage
         if (!elm.classList.contains("hide")) {

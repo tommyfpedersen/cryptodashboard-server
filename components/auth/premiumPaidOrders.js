@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { PaymentTrackingConflict, PaymentRecheckLeaseLost } from './premiumOrders.js';
 import { paymentVerificationStatuses } from './premiumTransactionVerification.js';
+import { isSupportedPremiumPlan } from './premiumPricing.js';
 
 export const premiumMinimumConfirmations = 6;
 export const premiumCheckMaxAge = 180000;
-const durationMs = 2 * 24 * 60 * 60 * 1000;
+const dayMs = 24 * 60 * 60 * 1000;
 const prefix = 'premium:paid-orders:';
 const accountPrefix = 'premium:paid-grants:';
 const mainnet = 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV';
@@ -13,10 +14,12 @@ const hashPattern = /^[a-f0-9]{64}$/;
 const accountKey = owner => `${accountPrefix}${createHash('sha256').update(owner).digest('hex')}`;
 const outputKey = (txid, index) => `premium:payments:outputs:${mainnet}:${txid}:${index}`;
 const leaseKey = 'premium:payments:recheck-lease';
+const checkoutLeaseKey = owner => `premium:paid-checkouts:${createHash('sha256').update(owner).digest('hex')}`;
+const checkoutLeaseLifetime = 190000;
 
-function validateGrant(id, grant) {
+function validateGrant(id, grant, order) {
     if (!orderPattern.test(id) || !Number.isSafeInteger(grant?.startsAt) || grant.startsAt < 0 ||
-        !Number.isSafeInteger(grant.endsAt) || grant.endsAt - grant.startsAt !== durationMs) {
+        !Number.isSafeInteger(grant.endsAt) || grant.endsAt - grant.startsAt !== order.durationDays * dayMs) {
         throw new Error('Invalid premium grant');
     }
 }
@@ -48,11 +51,14 @@ function validateCheck(check) {
 function validateOrder(order) {
     if (!order || typeof order.orderId !== 'string' || !orderPattern.test(order.orderId) ||
         typeof order.iaddress !== 'string' || !order.iaddress || order.kind !== 'payable' ||
-        order.priceUsd !== '0.10' || order.durationDays !== 2 || order.currencyId !== mainnet ||
+        !isSupportedPremiumPlan(order.priceUsd, order.durationDays) || order.currencyId !== mainnet ||
         typeof order.amountSatoshis !== 'string' || !/^[1-9]\d*$/.test(order.amountSatoshis) ||
         typeof order.amountVrsc !== 'string' || !/^\d+\.\d{8}$/.test(order.amountVrsc) ||
         BigInt(order.amountVrsc.replace('.', '')) !== BigInt(order.amountSatoshis) ||
         !Number.isSafeInteger(order.createdAt) || order.createdAt < 0) throw new Error('Invalid payable premium order');
+    if (order.removedAt !== undefined && (!Number.isSafeInteger(order.removedAt) || order.removedAt < 0)) {
+        throw new Error('Invalid checkout removal timestamp');
+    }
     if (order.invoice === null) {
         if (order.candidate !== null || order.latestCheck !== null || !Number.isFinite(order.priceTimestampMs)) {
             throw new Error('Invalid preparing payable order');
@@ -88,6 +94,7 @@ if order.candidate ~= cjson.null then
     if claimed ~= order.orderId then return {-2, 'reservation'} end
     return {0, stored}
 end
+if order.removedAt ~= nil then order.removedAt = nil end
 order.candidate = {txid=ARGV[2], outputIndex=tonumber(ARGV[3])}
 local result = cjson.encode(order)
 redis.call('SET', KEYS[1], result)
@@ -95,18 +102,73 @@ redis.call('SET', KEYS[2], order.orderId)
 return {1, result}
 `;
 
-const publishInvoice = `
+const checkoutGuard = `
+if KEYS[2] then
+    if redis.call('GET', KEYS[2]) ~= ARGV[2] then return {-3, 'lease'} end
+    for i = 3, #KEYS do
+        local value = redis.call('GET', KEYS[i])
+        if not value then return {-3, 'missing'} end
+        local previous = cjson.decode(value)
+        if previous.iaddress ~= incoming.iaddress or previous.candidate ~= cjson.null then
+            return {-3, 'payment'}
+        end
+    end
+end
+`;
+
+const prepareQuote = `
 local incoming = cjson.decode(ARGV[1])
+${checkoutGuard}
 local existing = redis.call('GET', KEYS[1])
 if existing then
     local previous = cjson.decode(existing)
     if previous.iaddress ~= incoming.iaddress then return {-1, 'owner'} end
+    if previous.removedAt ~= nil then return {-4, 'removed'} end
+    return {0, existing}
+end
+redis.call('SET', KEYS[1], ARGV[1])
+return {1, ARGV[1]}
+`;
+
+const publishInvoice = `
+local incoming = cjson.decode(ARGV[1])
+${checkoutGuard}
+local existing = redis.call('GET', KEYS[1])
+if existing then
+    local previous = cjson.decode(existing)
+    if previous.iaddress ~= incoming.iaddress then return {-1, 'owner'} end
+    if previous.removedAt ~= nil then return {-4, 'removed'} end
     if previous.invoice ~= cjson.null then return {0, existing} end
-    if previous.amountSatoshis ~= incoming.amountSatoshis or previous.currencyId ~= incoming.currencyId
+    if previous.priceUsd ~= incoming.priceUsd or previous.durationDays ~= incoming.durationDays
+        or previous.amountSatoshis ~= incoming.amountSatoshis or previous.currencyId ~= incoming.currencyId
         or previous.priceTimestampMs ~= incoming.priceTimestampMs then return {-2, 'quote'} end
 end
 redis.call('SET', KEYS[1], ARGV[1])
 return {1, ARGV[1]}
+`;
+
+const removeCheckout = `
+if redis.call('GET', KEYS[2]) ~= ARGV[2] then return {-3, 'lease'} end
+local stored = redis.call('GET', KEYS[1])
+if not stored then return {-2, 'missing'} end
+local order = cjson.decode(stored)
+if order.iaddress ~= ARGV[1] or order.kind ~= 'payable' then return {-1, 'owner'} end
+local value = redis.call('GET', KEYS[3])
+local ledger = {}
+if value then
+    if not string.match(value, '^%s*{') then return {-2, 'ledger'} end
+    ledger = cjson.decode(value)
+end
+if order.candidate ~= cjson.null or ledger[order.orderId] ~= nil then return {-1, 'paid'} end
+if order.invoice == cjson.null then
+    local age = tonumber(ARGV[3]) - order.priceTimestampMs
+    if age <= 300000 then return {-1, 'active'} end
+end
+if order.removedAt ~= nil then return {0, stored} end
+order.removedAt = tonumber(ARGV[3])
+local result = cjson.encode(order)
+redis.call('SET', KEYS[1], result)
+return {1, result}
 `;
 
 const applyCheck = `
@@ -116,6 +178,7 @@ if not stored or redis.call('GET', KEYS[3]) ~= ARGV[3] then return {-1, 'changed
 local order = cjson.decode(stored)
 local expected = cjson.decode(ARGV[2])
 if order.orderId ~= expected.orderId or order.iaddress ~= expected.iaddress or order.kind ~= 'payable'
+    or order.priceUsd ~= expected.priceUsd or order.durationDays ~= expected.durationDays
     or order.amountSatoshis ~= expected.amountSatoshis or order.invoice.deepLink ~= expected.invoice.deepLink
     or order.candidate == cjson.null or order.candidate.txid ~= expected.candidate.txid
     or order.candidate.outputIndex ~= expected.candidate.outputIndex then return {-1, 'changed'} end
@@ -153,7 +216,39 @@ return {1, result}
 
 export function createPremiumPaidOrderStore(client) {
     function ready() { if (!client.isReady) throw new Error('Premium payment storage is unavailable'); }
+    function validateCheckoutLease(owner, token) {
+        if (typeof owner !== 'string' || !owner || typeof token !== 'string' || !/^[a-f0-9]{32}$/.test(token)) {
+            throw new Error('Invalid premium checkout lease');
+        }
+    }
+    function checkoutOptions(order, checkout) {
+        const keys = [`${prefix}${order.orderId}`];
+        const args = [JSON.stringify(order)];
+        if (checkout) {
+            validateCheckoutLease(order.iaddress, checkout.token);
+            if (!Array.isArray(checkout.checkedOrderIds) ||
+                checkout.checkedOrderIds.some(id => !orderPattern.test(id) || id === order.orderId) ||
+                new Set(checkout.checkedOrderIds).size !== checkout.checkedOrderIds.length) {
+                throw new Error('Invalid checked premium orders');
+            }
+            keys.push(checkoutLeaseKey(order.iaddress), ...checkout.checkedOrderIds.map(id => `${prefix}${id}`));
+            args.push(checkout.token);
+        }
+        return { keys, arguments: args };
+    }
     return {
+        async acquireCheckoutLease(owner, token) {
+            ready();
+            validateCheckoutLease(owner, token);
+            return await client.set(checkoutLeaseKey(owner), token, { NX: true, PX: checkoutLeaseLifetime }) === 'OK';
+        },
+        async releaseCheckoutLease(owner, token) {
+            ready();
+            validateCheckoutLease(owner, token);
+            await client.eval(
+                "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
+                { keys: [checkoutLeaseKey(owner)], arguments: [token] });
+        },
         async get(id) {
             if (!orderPattern.test(id)) return null;
             ready();
@@ -163,29 +258,50 @@ export function createPremiumPaidOrderStore(client) {
             if (order.orderId !== id) throw new Error('Payable order ID mismatch');
             return order;
         },
-        async saveIssued(order) {
+        async saveIssued(order, checkout) {
             ready();
             validateOrder(order);
             if (order.candidate !== null || order.latestCheck !== null) throw new Error('New payable order already has payment state');
             if (order.invoice === null) throw new Error('Cannot publish an unfinished invoice');
-            const result = await client.eval(publishInvoice, {
-                keys: [`${prefix}${order.orderId}`], arguments: [JSON.stringify(order)]
-            });
+            if (order.removedAt !== undefined) throw new PaymentTrackingConflict('This checkout was removed.');
+            const result = await client.eval(publishInvoice, checkoutOptions(order, checkout));
+            if (result?.[0] === -3) throw new PaymentTrackingConflict('Checkout changed during payment checks. Refresh status; do not pay again.');
             if (result?.[0] === -1) throw new PaymentTrackingConflict('Payable order belongs to another account.');
+            if (result?.[0] === -4) throw new PaymentTrackingConflict('This checkout was removed.');
             if (![0, 1].includes(result?.[0])) throw new Error('Payable invoice was not persisted or quote changed');
             const stored = validateOrder(JSON.parse(result[1]));
             if (stored.orderId !== order.orderId || stored.iaddress !== order.iaddress) throw new PaymentTrackingConflict('Payable order belongs to another account.');
             return stored;
         },
-        async prepare(order) {
+        async prepare(order, checkout) {
             ready();
             validateOrder(order);
             if (order.invoice !== null) throw new Error('Only an unissued quote can be prepared');
-            await client.set(`${prefix}${order.orderId}`, JSON.stringify(order), { NX: true });
-            const value = await client.get(`${prefix}${order.orderId}`);
-            if (value === null) throw new Error('Payable quote was not persisted');
-            const stored = validateOrder(JSON.parse(value));
+            if (order.removedAt !== undefined) throw new PaymentTrackingConflict('This checkout was removed.');
+            const result = await client.eval(prepareQuote, checkoutOptions(order, checkout));
+            if (result?.[0] === -3) throw new PaymentTrackingConflict('Checkout changed during payment checks. Refresh status; do not pay again.');
+            if (result?.[0] === -1) throw new PaymentTrackingConflict('Payable order belongs to another account.');
+            if (result?.[0] === -4) throw new PaymentTrackingConflict('This checkout was removed.');
+            if (![0, 1].includes(result?.[0])) throw new Error('Payable quote was not persisted');
+            const stored = validateOrder(JSON.parse(result[1]));
             if (stored.orderId !== order.orderId || stored.iaddress !== order.iaddress) throw new PaymentTrackingConflict('Payable order belongs to another account.');
+            return stored;
+        },
+        async removeUnpaidOrder(order, token, now = Date.now()) {
+            ready();
+            validateOrder(order);
+            validateCheckoutLease(order.iaddress, token);
+            if (!Number.isSafeInteger(now) || now < 0) throw new Error('Invalid checkout removal time');
+            const result = await client.eval(removeCheckout, {
+                keys: [`${prefix}${order.orderId}`, checkoutLeaseKey(order.iaddress), accountKey(order.iaddress)],
+                arguments: [order.iaddress, token, String(now)]
+            });
+            if (result?.[0] === -3) throw new PaymentTrackingConflict('Checkout changed during removal. Refresh status; do not pay again.');
+            if (result?.[0] === -1) throw new PaymentTrackingConflict('Paid, confirming, or active checkouts cannot be removed.');
+            if (![0, 1].includes(result?.[0])) throw new Error('Checkout removal was not persisted');
+            const stored = validateOrder(JSON.parse(result[1]));
+            if (stored.orderId !== order.orderId || stored.iaddress !== order.iaddress || stored.candidate !== null ||
+                stored.removedAt === undefined) throw new Error('Stored checkout removal mismatch');
             return stored;
         },
         async recordCandidate(order, assessment) {
@@ -224,7 +340,7 @@ export function createPremiumPaidOrderStore(client) {
             const result = await client.eval(applyCheck, {
                 keys: [leaseKey, `${prefix}${order.orderId}`, outputKey(order.candidate.txid, order.candidate.outputIndex), accountKey(order.iaddress)],
                 arguments: [token, JSON.stringify(order), order.orderId, JSON.stringify(check),
-                    String(premiumMinimumConfirmations), String(durationMs)]
+                    String(premiumMinimumConfirmations), String(order.durationDays * dayMs)]
             });
             if (result?.[0] === 0) throw new PaymentRecheckLeaseLost('Paid payment check lost its lease');
             if (result?.[0] !== 1) throw new Error('Paid payment check changed concurrently or storage is inconsistent');
@@ -239,9 +355,9 @@ export function createPremiumPaidOrderStore(client) {
             if (!ledger || typeof ledger !== 'object' || Array.isArray(ledger)) throw new Error('Invalid premium grant ledger');
             const intervals = [];
             for (const [id, grant] of Object.entries(ledger)) {
-                validateGrant(id, grant);
                 const order = await this.get(id);
                 if (!order || order.iaddress !== owner || !order.candidate) throw new Error('Premium grant order is missing');
+                validateGrant(id, grant, order);
                 const reservation = await client.get(outputKey(order.candidate.txid, order.candidate.outputIndex));
                 if (reservation !== id) throw new Error('Premium grant output reservation is missing');
                 if (eligibleCheck(order.latestCheck, now)) intervals.push(grant);
@@ -255,7 +371,7 @@ export function createPremiumPaidOrderStore(client) {
             return { premiumActive: expiresAt !== null, expiresAt,
                 remainingSeconds: expiresAt === null ? 0 : Math.ceil((expiresAt - now) / 1000) };
         },
-        async getAccount(owner, now = Date.now()) {
+        async getAccount(owner, now = Date.now(), { includeRemoved = false } = {}) {
             const access = await this.getAccess(owner, now);
             const value = await client.get(accountKey(owner));
             const ledger = value === null ? {} : JSON.parse(value);
@@ -263,9 +379,9 @@ export function createPremiumPaidOrderStore(client) {
             const history = [];
             let subscriptionEndsAt = null;
             for (const [id, grant] of Object.entries(ledger)) {
-                validateGrant(id, grant);
                 const order = await this.get(id);
                 if (!order || order.iaddress !== owner || !order.candidate) throw new Error('Premium history order is missing');
+                validateGrant(id, grant, order);
                 subscriptionEndsAt = Math.max(subscriptionEndsAt ?? 0, grant.endsAt);
                 history.push({
                     orderId: id, purchasedAt: order.createdAt, startsAt: grant.startsAt, endsAt: grant.endsAt,
@@ -280,6 +396,7 @@ export function createPremiumPaidOrderStore(client) {
                 const order = await this.get(id);
                 if (!order) throw new Error('Payable order disappeared during account lookup');
                 if (order.iaddress !== owner || Object.hasOwn(ledger, id)) continue;
+                if (!includeRemoved && order.removedAt !== undefined && !order.candidate) continue;
                 const age = now - (order.invoice ? order.issuedAt ?? order.createdAt : order.priceTimestampMs);
                 pendingOrders.push({ ...paidOrderSummary(order), createdAt: order.createdAt,
                     resumable: order.candidate !== null || (age >= 0 && age <= (order.invoice ? 120000 : 300000)) });

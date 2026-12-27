@@ -22,6 +22,10 @@ export async function getAddressCurrencyBalances(rpcBaseUrl, networkId, address,
     if (!response.ok) throw new Error(`Balance lookup returned HTTP ${response.status}`);
     const payload = await response.json();
     const balances = payload?.result?.currencybalance;
+    if (payload?.error == null && balances === undefined &&
+        payload?.result?.balance === 0 && payload?.result?.received === 0) {
+        return {};
+    }
     if (payload?.error != null || !balances || typeof balances !== 'object' || Array.isArray(balances)) {
         throw new Error('Invalid address balance response');
     }

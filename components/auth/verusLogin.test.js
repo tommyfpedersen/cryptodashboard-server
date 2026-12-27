@@ -600,8 +600,11 @@ test('account balance uses the verified i-address on VRSC and accepts real zero 
     assert.equal(rpcRequest.url, 'https://rpc.example/api/vrsc/addressindex/getaddressbalance/i-test');
     assert.ok(rpcRequest.init.signal instanceof AbortSignal);
     assert.equal(rpcRequest.init.headers, undefined);
-    for (const currencybalance of [{}, { otherCurrency: 10 }, { i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV: 0 }]) {
-        service.setBalance(() => Response.json({ result: { currencybalance } }));
+    for (const result of [
+        { currencybalance: {} }, { currencybalance: { otherCurrency: 10 } },
+        { currencybalance: { i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV: 0 } }, { balance: 0, received: 0 }
+    ]) {
+        service.setBalance(() => Response.json({ result }));
         assert.deepEqual(await (await service.request('/balance', sessionCookie)).json(),
             { success: true, data: { balance: 0 } });
     }
@@ -619,6 +622,8 @@ test('payable checkout is flagged, owner-bound, durable before exposure, and exc
     let unexpired = false;
     let resumable = false;
     const paidStore = {
+        async acquireCheckoutLease() { return true; },
+        async releaseCheckoutLease() {},
         async get(id) { return orders.get(id) ?? null; },
         async prepare(order) { if (!orders.has(order.orderId)) orders.set(order.orderId, order); return orders.get(order.orderId); },
         async saveIssued(order) { if (!orders.get(order.orderId)?.invoice) orders.set(order.orderId, order); return orders.get(order.orderId); },
@@ -641,10 +646,11 @@ test('payable checkout is flagged, owner-bound, durable before exposure, and exc
             if (url.endsWith('/login')) return Response.json({ success: true, data: { challengeID: 'challenge-1', deepLink: 'verusid://login/test' } });
             if (url.endsWith('/invoices')) {
                 invoices++;
-                const { orderId, invoiceVersion } = JSON.parse(init.body);
+                const { orderId, invoiceVersion, amountVrsc } = JSON.parse(init.body);
                 assert.equal(invoiceVersion, 4);
+                assert.equal(amountVrsc, '4.50000000');
                 assert.equal(orders.get(orderId).invoice, null);
-                return Response.json({ success: true, data: { orderId, amountSatoshis: '5000000',
+                return Response.json({ success: true, data: { orderId, amountSatoshis: '450000000',
                     currencyId: 'i5w5MuNik5NtLcYmNzcvaoixooEebB6MGV', invoiceVersion: 4,
                     paymentTag: `x${'a'.repeat(33)}`, recipient: 'i-recipient', signingIdentity: 'i-signer',
                     deepLink: `i${'a'.repeat(33)}://x-callback-url/i${'b'.repeat(33)}/invoice`, expiryHeight: 200 } });
@@ -666,6 +672,9 @@ test('payable checkout is flagged, owner-bound, durable before exposure, and exc
     assert.equal((await service.request('/premium-checkout', sessionCookie, 'POST', { Origin: 'https://other.example' }, { requestId })).status, 403);
     const first = await (await service.request('/premium-checkout', sessionCookie, 'POST', {}, { requestId })).json();
     assert.equal(first.data.payable, true);
+    assert.equal(first.data.priceUsd, '9.00');
+    assert.equal(first.data.durationDays, 30);
+    assert.equal(first.data.amountVrsc, '4.50000000');
     assert.equal(first.data.minimumConfirmations, 6);
     assert.doesNotMatch(JSON.stringify(first), /private-token|deepLink|paymentTag|i-signer/);
     await service.request('/premium-checkout', sessionCookie, 'POST', {}, { requestId });
@@ -691,6 +700,18 @@ test('payable checkout is flagged, owner-bound, durable before exposure, and exc
     owner = 'i-other';
     assert.equal((await service.request(`/premium-paid-orders/${orderId}`, sessionCookie)).status, 404);
     assert.equal((await service.request(`/premium-paid-orders/${orderId}/invoice`, sessionCookie, 'POST')).status, 404);
+    owner = 'i-test';
+    const legacyId = `paid-${'c'.repeat(32)}`;
+    const legacy = { ...orders.get(orderId), orderId: legacyId, priceUsd: '0.10', durationDays: 2,
+        amountVrsc: '0.05000000', amountSatoshis: '5000000',
+        invoice: { ...orders.get(orderId).invoice, orderId: legacyId, amountSatoshis: '5000000' } };
+    orders.set(legacyId, legacy);
+    const legacyRetry = await (await service.request('/premium-checkout', sessionCookie, 'POST', {},
+        { requestId: 'c'.repeat(32) })).json();
+    assert.equal(legacyRetry.data.priceUsd, '0.10');
+    assert.equal(legacyRetry.data.durationDays, 2);
+    assert.equal(legacyRetry.data.amountVrsc, '0.05000000');
+    assert.equal(invoices, 1);
 
     const disabled = await fixture(t, { premiumCheckoutEnabled: false, paymentRechecksEnabled: true });
     const login = await disabled.start();
@@ -699,6 +720,434 @@ test('payable checkout is flagged, owner-bound, durable before exposure, and exc
     const disabledCookie = approved.headers.get('set-cookie').split(';')[0];
     assert.equal((await disabled.request('/premium-checkout', disabledCookie, 'POST', {}, { requestId })).status, 503);
     assert.equal((await (await disabled.request('/premium-account', disabledCookie)).json()).data.checkoutAvailable, false);
+});
+
+async function replacementCheckoutFixture(t, { discover = () => ({ status: 'expired', payment: null }), onInvoice = () => {} } = {}) {
+    const oldId = `paid-${'a'.repeat(32)}`;
+    const orders = new Map([[oldId, {
+        orderId: oldId, iaddress: 'i-test', kind: 'payable', priceUsd: '0.10', durationDays: 2,
+        amountVrsc: '0.05000000', createdAt: Date.now() - 180000, issuedAt: Date.now() - 180000,
+        invoice: { deepLink: 'private-existing-invoice', expiryHeight: 200 }, candidate: null, latestCheck: null
+    }]]);
+    const leases = new Map();
+    const discoveries = [];
+    let invoices = 0;
+    let records = 0;
+    function guard(order, checkout) {
+        if (leases.get(order.iaddress) !== checkout.token ||
+            checkout.checkedOrderIds.some(id => !orders.has(id) || orders.get(id).candidate)) {
+            throw new PaymentTrackingConflict('Checkout changed during payment checks. Refresh status; do not pay again.');
+        }
+    }
+    const service = await fixture(t, {
+        premiumCheckoutEnabled: true, paymentRechecksEnabled: true, invoiceServiceToken: 'private-token',
+        readPriceCache: async () => ({ cacheTimestampMs: Date.now(), allCurrenciesFromBaskets: [
+            { blockchain: 'VRSC', currencyReserve: { nativeCurrencyName: 'VRSC', nativeCurrencyBasePrice: 2 } }
+        ] }),
+        premiumPaidOrderStore: {
+            async acquireCheckoutLease(owner, token) {
+                if (leases.has(owner)) return false;
+                leases.set(owner, token);
+                return true;
+            },
+            async releaseCheckoutLease(owner, token) { if (leases.get(owner) === token) leases.delete(owner); },
+            async get(id) { return orders.get(id) ?? null; },
+            async getAccount(owner, _now, { includeRemoved = false } = {}) {
+                return { hasUnexpiredSubscription: false, pendingOrders: [...orders.values()]
+                    .filter(order => order.iaddress === owner && (includeRemoved || order.removedAt === undefined || order.candidate)).map(order => ({
+                        orderId: order.orderId, candidate: order.candidate, resumable: Boolean(order.candidate) ||
+                            (order.invoice ? Date.now() - order.issuedAt <= 120000 : Date.now() - order.priceTimestampMs <= 300000)
+                    })) };
+            },
+            async prepare(order, checkout) {
+                guard(order, checkout);
+                if (!orders.has(order.orderId)) orders.set(order.orderId, order);
+                return orders.get(order.orderId);
+            },
+            async saveIssued(order, checkout) { guard(order, checkout); orders.set(order.orderId, order); return order; },
+            async removeUnpaidOrder(order, token) {
+                if (leases.get(order.iaddress) !== token || order.candidate) throw new PaymentTrackingConflict('Checkout changed during removal.');
+                order.removedAt ??= Date.now();
+                return order;
+            },
+            async recordCandidate(order, payment) {
+                records++;
+                delete order.removedAt;
+                order.candidate = { txid: payment.txid, outputIndex: payment.outputIndexes[0] };
+                return order;
+            }
+        },
+        fetchImpl: async (url, init) => {
+            if (url.endsWith('/login')) return Response.json({ success: true,
+                data: { challengeID: 'challenge-1', deepLink: 'verusid://login/test' } });
+            if (url.endsWith('/invoices/find-payment')) {
+                assert.equal(init.headers.Authorization, 'Bearer private-token');
+                const { invoiceDeepLink } = JSON.parse(init.body);
+                discoveries.push(invoiceDeepLink);
+                const result = await discover(invoiceDeepLink);
+                if (result instanceof Response) return result;
+                return Response.json({ success: true, data: {
+                    readOnly: true, premiumActivated: false, observedTip: 'cd'.repeat(32), ...result
+                } });
+            }
+            if (url.endsWith('/invoices')) {
+                invoices++;
+                await onInvoice();
+                const { orderId } = JSON.parse(init.body);
+                return Response.json({ success: true, data: { orderId, invoiceVersion: 4,
+                    deepLink: `i${'a'.repeat(33)}://x-callback-url/i${'b'.repeat(33)}/invoice`, expiryHeight: 240 } });
+            }
+            return Response.json({ success: true, data: { name: 'Alice@', iaddress: 'i-test' } });
+        }
+    });
+    return { ...service, oldId, orders, leases, discoveries, get invoices() { return invoices; }, get records() { return records; } };
+}
+
+test('replacement invoices require expired unpaid predecessors and never bypass failed or ambiguous discovery', async t => {
+    t.mock.method(console, 'error', () => {});
+    for (const [status, expected] of [['not_found', 409], ['ambiguous', 409], ['expired', 200], ['error', 503], ['malformed', 503]]) {
+        const service = await replacementCheckoutFixture(t, { discover: () => status === 'error'
+            ? Response.json({ success: false }, { status: 502 })
+            : { status: status === 'malformed' ? 'expired' : status, payment: null,
+                ...(status === 'malformed' ? { readOnly: false } : {}) } });
+        const cookie = await authenticatedCookie(service);
+        const response = await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'b'.repeat(32) });
+        assert.equal(response.status, expected, status);
+        assert.deepEqual(service.discoveries, ['private-existing-invoice']);
+        assert.equal(service.invoices, expected === 200 ? 1 : 0);
+        assert.equal(service.orders.has(`paid-${'b'.repeat(32)}`), expected === 200);
+        assert.equal(service.records, 0);
+        assert.equal(service.leases.size, 0);
+        if (expected === 200) assert.equal((await response.json()).data.amountVrsc, '4.50000000');
+    }
+});
+
+test('confirmed and mempool payments are reserved on the original frozen checkout instead of creating another invoice', async t => {
+    for (const status of ['matched_unconfirmed', 'matched_confirmed']) {
+        const txid = 'ab'.repeat(32);
+        const service = await replacementCheckoutFixture(t, { discover: () => ({
+            status: 'matched', payment: { txid, readOnly: true, premiumActivated: false, observedTip: 'cd'.repeat(32),
+                status, confirmations: status === 'matched_confirmed' ? 6 : 0, outputIndexes: [2],
+                ...(status === 'matched_confirmed' ? { blockHash: 'ef'.repeat(32), blockHeight: 190 } : {}) }
+        }) });
+        const cookie = await authenticatedCookie(service);
+        const response = await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'b'.repeat(32) });
+        assert.equal(response.status, 409);
+        assert.match((await response.json()).error, /payment was found.*do not pay again/i);
+        assert.equal(service.records, 1);
+        assert.equal(service.invoices, 0);
+        assert.deepEqual(service.orders.get(service.oldId).candidate, { txid, outputIndex: 2 });
+        assert.equal(service.orders.get(service.oldId).priceUsd, '0.10');
+        assert.equal(service.orders.get(service.oldId).latestCheck, null);
+        assert.equal(service.orders.size, 1);
+        const retry = await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'a'.repeat(32) });
+        assert.equal(retry.status, 200);
+        assert.equal((await retry.json()).data.priceUsd, '0.10');
+        assert.equal(service.discoveries.length, 1);
+    }
+});
+
+test('replacement checks cover every older invoice but never inspect another owner', async t => {
+    const service = await replacementCheckoutFixture(t, { discover: link => ({
+        status: link === 'private-existing-invoice' ? 'expired' : 'not_found', payment: null
+    }) });
+    const old = service.orders.get(service.oldId);
+    service.orders.set(`paid-${'c'.repeat(32)}`, { ...old, orderId: `paid-${'c'.repeat(32)}`, invoice: { deepLink: 'second-invoice' } });
+    service.orders.set(`paid-${'d'.repeat(32)}`, { ...old, orderId: `paid-${'d'.repeat(32)}`,
+        iaddress: 'i-other', invoice: { deepLink: 'other-owner-invoice' } });
+    const cookie = await authenticatedCookie(service);
+    const response = await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'b'.repeat(32) });
+    assert.equal(response.status, 409);
+    assert.deepEqual(service.discoveries, ['private-existing-invoice', 'second-invoice']);
+    assert.equal(service.invoices, 0);
+});
+
+test('parallel replacement requests cannot both create invoices', async t => {
+    let start, finish;
+    const started = new Promise(resolve => { start = resolve; });
+    const pending = new Promise(resolve => { finish = resolve; });
+    const service = await replacementCheckoutFixture(t, { discover: () => { start(); return pending; } });
+    const cookie = await authenticatedCookie(service);
+    const first = service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'b'.repeat(32) });
+    await started;
+    const second = await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'c'.repeat(32) });
+    assert.equal(second.status, 409);
+    assert.equal(service.invoices, 0);
+    finish({ status: 'expired', payment: null });
+    assert.equal((await first).status, 200);
+    assert.equal(service.invoices, 1);
+    assert.equal(service.orders.has(`paid-${'c'.repeat(32)}`), false);
+    assert.equal(service.leases.size, 0);
+});
+
+test('logout during a replacement check prevents saving a discovered payment or creating another order', async t => {
+    let start, finish;
+    const started = new Promise(resolve => { start = resolve; });
+    const pending = new Promise(resolve => { finish = resolve; });
+    const service = await replacementCheckoutFixture(t, { discover: () => { start(); return pending; } });
+    const cookie = await authenticatedCookie(service);
+    const checking = service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'b'.repeat(32) });
+    await started;
+    await service.request('/logout', cookie, 'POST');
+    finish({ status: 'matched', payment: { txid: 'ab'.repeat(32), readOnly: true, premiumActivated: false,
+        observedTip: 'cd'.repeat(32), status: 'matched_unconfirmed', confirmations: 0, outputIndexes: [1] } });
+    assert.equal((await checking).status, 401);
+    assert.equal(service.records, 0);
+    assert.equal(service.orders.size, 1);
+    assert.equal(service.invoices, 0);
+    assert.equal(service.leases.size, 0);
+});
+
+test('a payment recorded during signing fences invoice publication and its unissued-order retry', async t => {
+    const service = await replacementCheckoutFixture(t, { onInvoice: () => {
+        service.orders.get(service.oldId).candidate = { txid: 'ab'.repeat(32), outputIndex: 1 };
+    } });
+    const cookie = await authenticatedCookie(service);
+    const body = { requestId: 'b'.repeat(32) };
+    assert.equal((await service.request('/premium-checkout', cookie, 'POST', {}, body)).status, 409);
+    assert.equal(service.orders.get(`paid-${body.requestId}`).invoice, null);
+    assert.equal((await service.request('/premium-checkout', cookie, 'POST', {}, body)).status, 409);
+    assert.equal(service.invoices, 1);
+});
+
+test('a previously discovered payment prevents exposing a replacement QR even after its invoice was published', async t => {
+    const service = await replacementCheckoutFixture(t);
+    const cookie = await authenticatedCookie(service);
+    const requestId = 'b'.repeat(32);
+    assert.equal((await service.request('/premium-checkout', cookie, 'POST', {}, { requestId })).status, 200);
+    service.orders.get(service.oldId).candidate = { txid: 'ab'.repeat(32), outputIndex: 1 };
+    const response = await service.request(`/premium-paid-orders/paid-${requestId}/invoice`, cookie, 'POST');
+    assert.equal(response.status, 409);
+    const result = await response.json();
+    assert.match(result.error, /do not pay again/i);
+    assert.doesNotMatch(JSON.stringify(result), /qrCode|deepLink/);
+});
+
+test('checkout removal requires verified invoice expiry and refuses ambiguous or failed discovery', async t => {
+    t.mock.method(console, 'error', () => {});
+    for (const [status, expected] of [['expired', 200], ['not_found', 409], ['ambiguous', 409], ['error', 503], ['malformed', 503]]) {
+        const service = await replacementCheckoutFixture(t, { discover: () => status === 'error'
+            ? Response.json({ success: false }, { status: 502 })
+            : { status: status === 'malformed' ? 'expired' : status, payment: null,
+                ...(status === 'malformed' ? { readOnly: false } : {}) } });
+        const path = `/premium-paid-orders/${service.oldId}/remove`;
+        assert.equal((await service.request(path, null, 'POST')).status, 401);
+        const cookie = await authenticatedCookie(service);
+        assert.equal((await service.request(path, cookie, 'POST', {}, { invoiceDeepLink: 'client-invoice' })).status, 400);
+        const response = await service.request(path, cookie, 'POST');
+        assert.equal(response.status, expected, status);
+        assert.equal(service.orders.get(service.oldId).removedAt !== undefined, expected === 200);
+        assert.equal(service.orders.get(service.oldId).invoice.deepLink, 'private-existing-invoice');
+        assert.equal(service.invoices, 0);
+        assert.equal(service.leases.size, 0);
+        if (expected === 200) assert.deepEqual((await response.json()).data, { orderId: service.oldId, removed: true });
+    }
+});
+
+test('removal refuses other owners, unknown orders and already recorded payments before discovery', async t => {
+    const service = await replacementCheckoutFixture(t);
+    const cookie = await authenticatedCookie(service);
+    const path = `/premium-paid-orders/${service.oldId}/remove`;
+    assert.equal((await service.request(`/premium-paid-orders/paid-${'b'.repeat(32)}/remove`, cookie, 'POST')).status, 404);
+    const old = service.orders.get(service.oldId);
+    old.iaddress = 'other-owner';
+    assert.equal((await service.request(path, cookie, 'POST')).status, 404);
+    old.iaddress = 'i-test';
+    old.candidate = { txid: 'ab'.repeat(32), outputIndex: 1 };
+    assert.equal((await service.request(path, cookie, 'POST')).status, 409);
+    assert.equal(service.discoveries.length, 0);
+    assert.equal(old.removedAt, undefined);
+    assert.equal(service.leases.size, 0);
+});
+
+test('removed invoices remain in replacement checks and discovered payments restore their original checkout', async t => {
+    let found = false;
+    const service = await replacementCheckoutFixture(t, { discover: () => found ? {
+        status: 'matched', payment: { txid: 'ab'.repeat(32), readOnly: true, premiumActivated: false,
+            observedTip: 'cd'.repeat(32), status: 'matched_unconfirmed', confirmations: 0, outputIndexes: [1] }
+    } : { status: 'expired', payment: null } });
+    const cookie = await authenticatedCookie(service);
+    const remove = await service.request(`/premium-paid-orders/${service.oldId}/remove`, cookie, 'POST');
+    assert.equal(remove.status, 200);
+    assert.equal((await (await service.request('/premium-account', cookie)).json()).data.pendingOrders.length, 0);
+    assert.equal((await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'a'.repeat(32) })).status, 409);
+    found = true;
+    const replacement = await service.request('/premium-checkout', cookie, 'POST', {}, { requestId: 'b'.repeat(32) });
+    assert.equal(replacement.status, 409);
+    assert.equal(service.records, 1);
+    assert.equal(service.orders.get(service.oldId).removedAt, undefined);
+    assert.equal((await (await service.request('/premium-account', cookie)).json()).data.pendingOrders.length, 1);
+    assert.equal(service.invoices, 0);
+    assert.equal((await service.request(`/premium-paid-orders/${service.oldId}/remove`, cookie, 'POST')).status, 409);
+});
+
+test('unissued quotes can only be removed after their five-minute expiry', async t => {
+    t.mock.method(Date, 'now', () => 1000000);
+    const service = await replacementCheckoutFixture(t);
+    const old = service.orders.get(service.oldId);
+    old.invoice = null;
+    old.priceTimestampMs = Date.now();
+    const cookie = await authenticatedCookie(service);
+    const path = `/premium-paid-orders/${service.oldId}/remove`;
+    assert.equal((await service.request(path, cookie, 'POST')).status, 409);
+    old.priceTimestampMs = Date.now() - 300000;
+    assert.equal((await service.request(path, cookie, 'POST')).status, 409);
+    old.priceTimestampMs = Date.now() - 300001;
+    assert.equal((await service.request(path, cookie, 'POST')).status, 200);
+    assert.equal(service.discoveries.length, 0);
+    assert.equal(old.removedAt !== undefined, true);
+});
+
+test('logout during removal and a payment recorded during discovery both prevent hiding the checkout', async t => {
+    let start, finish;
+    const started = new Promise(resolve => { start = resolve; });
+    const pending = new Promise(resolve => { finish = resolve; });
+    const service = await replacementCheckoutFixture(t, { discover: () => { start(); return pending; } });
+    const cookie = await authenticatedCookie(service);
+    const removing = service.request(`/premium-paid-orders/${service.oldId}/remove`, cookie, 'POST');
+    await started;
+    assert.equal((await service.request(`/premium-paid-orders/${service.oldId}/remove`, cookie, 'POST')).status, 409);
+    await service.request('/logout', cookie, 'POST');
+    finish({ status: 'expired', payment: null });
+    assert.equal((await removing).status, 401);
+    assert.equal(service.orders.get(service.oldId).removedAt, undefined);
+    assert.equal(service.leases.size, 0);
+
+    const racing = await replacementCheckoutFixture(t, { discover: () => {
+        racing.orders.get(racing.oldId).candidate = { txid: 'ab'.repeat(32), outputIndex: 1 };
+        return { status: 'expired', payment: null };
+    } });
+    const racingCookie = await authenticatedCookie(racing);
+    assert.equal((await racing.request(`/premium-paid-orders/${racing.oldId}/remove`, racingCookie, 'POST')).status, 409);
+    assert.equal(racing.orders.get(racing.oldId).removedAt, undefined);
+});
+
+test('removal records discovered payments instead of hiding them, regardless of confirmations', async t => {
+    for (const confirmed of [false, true]) {
+        const service = await replacementCheckoutFixture(t, { discover: () => ({
+            status: 'matched', payment: { txid: 'ab'.repeat(32), readOnly: true, premiumActivated: false,
+                observedTip: 'cd'.repeat(32), status: confirmed ? 'matched_confirmed' : 'matched_unconfirmed',
+                confirmations: confirmed ? 6 : 0, outputIndexes: [1],
+                ...(confirmed ? { blockHeight: 190, blockHash: 'ef'.repeat(32) } : {}) }
+        }) });
+        const cookie = await authenticatedCookie(service);
+        const response = await service.request(`/premium-paid-orders/${service.oldId}/remove`, cookie, 'POST');
+        assert.equal(response.status, 409);
+        assert.match((await response.json()).error, /Payment found/);
+        assert.equal(service.records, 1);
+        assert.equal(service.orders.get(service.oldId).removedAt, undefined);
+        assert.equal(service.orders.get(service.oldId).latestCheck, null);
+    }
+});
+
+test('premium estimates are owner-authenticated fresh quotes without creating invoices', async t => {
+    t.mock.method(console, 'error', () => {});
+    let stale = false;
+    const service = await fixture(t, {
+        premiumCheckoutEnabled: true, paymentRechecksEnabled: true,
+        readPriceCache: async () => ({ cacheTimestampMs: Date.now() - (stale ? 300001 : 0),
+            allCurrenciesFromBaskets: [{ blockchain: 'VRSC', currencyReserve: {
+                nativeCurrencyName: 'VRSC', nativeCurrencyBasePrice: 2
+            } }] })
+    });
+    assert.equal((await service.request('/premium-quote')).status, 401);
+    const cookie = await authenticatedCookie(service);
+    const quote = await service.request('/premium-quote', cookie);
+    assert.equal(quote.status, 200);
+    assert.equal(quote.headers.get('cache-control'), 'no-store');
+    assert.deepEqual((await quote.json()).data, { priceUsd: '9.00', durationDays: 30, amountVrsc: '4.50000000' });
+    assert.equal(service.requests.some(({ url }) => url.endsWith('/invoices')), false);
+    stale = true;
+    assert.equal((await service.request('/premium-quote', cookie)).status, 503);
+});
+
+test('automatic discovery binds one verified payment to its owner and rejects unsafe verifier results', async t => {
+    t.mock.method(console, 'error', () => {});
+    const orderId = `paid-${'a'.repeat(32)}`;
+    const txid = 'ab'.repeat(32);
+    const tip = 'cd'.repeat(32);
+    let owner = 'i-test';
+    let records = 0;
+    let discoveries = 0;
+    const order = { orderId, iaddress: owner, priceUsd: '9.00', durationDays: 30, amountVrsc: '4.50000000',
+        invoice: { deepLink: 'private-invoice', expiryHeight: 200 }, candidate: null, latestCheck: null };
+    let discovery = { readOnly: true, premiumActivated: false, observedTip: tip, status: 'not_found', payment: null };
+    const service = await fixture(t, {
+        premiumCheckoutEnabled: true, paymentRechecksEnabled: true, invoiceServiceToken: 'private-token',
+        premiumPaidOrderStore: {
+            async get(id) { return id === orderId ? order : null; },
+            async recordCandidate(stored, assessment) {
+                assert.equal(stored, order);
+                records++;
+                order.candidate = { txid: assessment.txid, outputIndex: assessment.outputIndexes[0] };
+                return order;
+            }
+        }
+    });
+    service.setVerification(init => {
+        if (init.body && JSON.parse(init.body).invoiceDeepLink) {
+            discoveries++;
+            return Response.json({ success: true, data: discovery });
+        }
+        return Response.json({ success: true, data: { name: 'Alice@', iaddress: owner } });
+    });
+    const path = `/premium-paid-orders/${orderId}/check-payment`;
+    assert.equal((await service.request(path, null, 'POST')).status, 401);
+    const cookie = await authenticatedCookie(service);
+    assert.equal((await service.request(path, cookie, 'POST', {}, { txid })).status, 400);
+    assert.equal((await service.request(`/premium-paid-orders/paid-${'b'.repeat(32)}/check-payment`, cookie, 'POST')).status, 404);
+    assert.equal((await (await service.request(path, cookie, 'POST')).json()).data.discoveryStatus, 'not_found');
+    const payment = { txid, readOnly: true, premiumActivated: false, observedTip: tip,
+        status: 'matched_unconfirmed', confirmations: 0, outputIndexes: [1] };
+    for (const changed of [
+        { readOnly: false }, { premiumActivated: true },
+        { payment: { ...payment, observedTip: 'ef'.repeat(32) } },
+        { payment: { ...payment, status: 'matched_confirmed', confirmations: 6 } }
+    ]) {
+        discovery = { readOnly: true, premiumActivated: false, observedTip: tip, status: 'matched', payment, ...changed };
+        assert.equal((await service.request(path, cookie, 'POST')).status, 503);
+        assert.equal(records, 0);
+    }
+    discovery = { readOnly: true, premiumActivated: false, observedTip: tip, status: 'matched', payment };
+    const found = await service.request(path, cookie, 'POST');
+    assert.deepEqual((await found.json()).data.candidate, { txid, outputIndex: 1 });
+    const calls = discoveries;
+    await service.request(path, cookie, 'POST');
+    assert.equal(discoveries, calls);
+    assert.equal(records, 1);
+    owner = 'i-other';
+    assert.equal((await service.request(path, cookie, 'POST')).status, 404);
+});
+
+test('logout during automatic payment discovery prevents recording its late result', async t => {
+    const orderId = `paid-${'a'.repeat(32)}`;
+    let start;
+    let finish;
+    let records = 0;
+    const started = new Promise(resolve => { start = resolve; });
+    const pending = new Promise(resolve => { finish = resolve; });
+    const service = await fixture(t, {
+        premiumCheckoutEnabled: true, paymentRechecksEnabled: true, invoiceServiceToken: 'private-token',
+        premiumPaidOrderStore: {
+            async get() { return { orderId, iaddress: 'i-test', invoice: { deepLink: 'private-invoice' }, candidate: null }; },
+            async recordCandidate() { records++; }
+        }
+    });
+    service.setVerification(init => {
+        if (init.body && JSON.parse(init.body).invoiceDeepLink) { start(); return pending; }
+        return Response.json({ success: true, data: { name: 'Alice@', iaddress: 'i-test' } });
+    });
+    const cookie = await authenticatedCookie(service);
+    const checking = service.request(`/premium-paid-orders/${orderId}/check-payment`, cookie, 'POST');
+    await started;
+    await service.request('/logout', cookie, 'POST');
+    finish(Response.json({ success: true, data: {
+        readOnly: true, premiumActivated: false, status: 'matched', observedTip: 'cd'.repeat(32),
+        payment: { txid: 'ab'.repeat(32), readOnly: true, premiumActivated: false, status: 'matched_unconfirmed',
+            confirmations: 0, outputIndexes: [1], observedTip: 'cd'.repeat(32) }
+    } }));
+    assert.equal((await checking).status, 401);
+    assert.equal(records, 0);
 });
 
 test('balance service failures and malformed amounts are errors, never zero balances', async (t) => {

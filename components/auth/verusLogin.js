@@ -5,8 +5,8 @@ import QRCode from 'qrcode';
 import { getCurrenciesConfig } from '../verus/currencies/currenciesConfig.js';
 import { getAddressCurrencyBalances } from '../verus/api/api.js';
 import { premiumOrderSummary, paymentObservationSummary, PaymentTrackingConflict } from './premiumOrders.js';
-import { verifyPremiumTransaction } from './premiumTransactionVerification.js';
-import { getPremiumQuote } from './premiumPricing.js';
+import { verifyPremiumTransaction, findPremiumPayment } from './premiumTransactionVerification.js';
+import { getPremiumQuote, premiumPriceUsd, premiumDurationDays } from './premiumPricing.js';
 import { paidOrderSummary, premiumMinimumConfirmations } from './premiumPaidOrders.js';
 
 const challengeLifetime = 2 * 60 * 1000;
@@ -342,6 +342,23 @@ export function createVerusLoginRouter({
         }
     });
 
+    router.get('/premium-quote', async (req, res) => {
+        const identity = await authenticatedIdentity(req, res);
+        if (!identity) return;
+        if (!checkoutAvailable()) return res.status(503).json({ success: false, error: 'Payable checkout is disabled.' });
+        const state = getState(req);
+        try {
+            const quote = await getPremiumQuote(readPriceCache, premiumPriceUsd);
+            if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+            return res.json({ success: true, data: {
+                priceUsd: premiumPriceUsd, durationDays: premiumDurationDays, amountVrsc: quote.amountVrsc
+            } });
+        } catch (error) {
+            console.error('Premium quote lookup failed:', error.name);
+            return res.status(503).json({ success: false, error: 'VRSC premium price unavailable. Refresh status to retry.' });
+        }
+    });
+
     router.post('/premium-checkout', async (req, res) => {
         const identity = await authenticatedIdentity(req, res);
         if (!identity) return;
@@ -351,23 +368,60 @@ export function createVerusLoginRouter({
             return res.status(400).json({ success: false, error: 'Provide a checkout request ID only.' });
         }
         const state = getState(req);
+        const checkout = { token: randomBytes(16).toString('hex'), checkedOrderIds: [] };
+        let checkoutLocked = false;
         try {
             const orderId = `paid-${req.body.requestId}`;
+            checkoutLocked = await premiumPaidOrderStore.acquireCheckoutLease(identity.iaddress, checkout.token);
+            if (!checkoutLocked) return res.status(409).json({ success: false,
+                error: 'A checkout is already being checked. Refresh status or retry; do not pay again.' });
+            if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
             let order = await premiumPaidOrderStore.get(orderId);
             if (order && order.iaddress !== identity.iaddress) return res.status(404).json({ success: false, error: 'Payable order not found.' });
-            if (!order) {
-                const account = await premiumPaidOrderStore.getAccount(identity.iaddress);
+            if (order?.removedAt !== undefined && !order.candidate) {
+                return res.status(409).json({ success: false, error: 'This checkout was removed. Refresh status before buying premium.' });
+            }
+            if (!order || !order.invoice) {
+                const account = await premiumPaidOrderStore.getAccount(identity.iaddress, Date.now(), { includeRemoved: true });
+                if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
                 if (account.hasUnexpiredSubscription) return res.status(409).json({
                     success: false, error: 'Your subscription has not expired. Refresh verification instead of paying again.'
                 });
-                if (account.pendingOrders.some(pending => pending.resumable)) return res.status(409).json({
+                const previousOrders = account.pendingOrders.filter(pending => pending.orderId !== orderId);
+                if (previousOrders.some(pending => pending.resumable)) return res.status(409).json({
                     success: false, error: 'Resume your pending checkout instead of creating another payment.'
                 });
-                const quote = await getPremiumQuote(readPriceCache);
+                const signal = AbortSignal.timeout(120000);
+                for (const pending of previousOrders) {
+                    const previous = await premiumPaidOrderStore.get(pending.orderId);
+                    if (!previous || previous.iaddress !== identity.iaddress) throw new Error('Previous payable order is unavailable');
+                    if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+                    if (previous.candidate) return res.status(409).json({ success: false,
+                        error: 'An existing payment is awaiting verification. Resume that checkout; do not pay again.' });
+                    checkout.checkedOrderIds.push(previous.orderId);
+                    if (!previous.invoice) continue;
+                    const discovery = await findPremiumPayment({ apiUrl, invoiceServiceToken,
+                        invoiceDeepLink: previous.invoice.deepLink, fetchImpl, signal });
+                    if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+                    if (discovery.payment) {
+                        await premiumPaidOrderStore.recordCandidate(previous, discovery.payment);
+                        if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+                        return res.status(409).json({ success: false,
+                            error: 'A payment was found for your previous checkout. Refresh status and wait for confirmation; do not pay again.' });
+                    }
+                    if (discovery.status !== 'expired') return res.status(409).json({ success: false,
+                        error: discovery.status === 'ambiguous'
+                            ? 'Multiple payments match your previous invoice. Open its checkout and submit the transaction hash; do not pay again.'
+                            : 'Your previous invoice is still valid. Wait for its expiry or check its payment; do not create another invoice.' });
+                }
+            }
+            if (!order) {
+                const quote = await getPremiumQuote(readPriceCache, premiumPriceUsd);
+                if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
                 order = await premiumPaidOrderStore.prepare({
-                    orderId, iaddress: identity.iaddress, kind: 'payable', priceUsd: '0.10', durationDays: 2,
+                    orderId, iaddress: identity.iaddress, kind: 'payable', priceUsd: premiumPriceUsd, durationDays: premiumDurationDays,
                     ...quote, createdAt: Date.now(), invoice: null, candidate: null, latestCheck: null
-                });
+                }, checkout);
             }
             if (!order.invoice) {
                 const quoteAge = Date.now() - order.priceTimestampMs;
@@ -385,13 +439,19 @@ export function createVerusLoginRouter({
                 if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
                 order = await premiumPaidOrderStore.saveIssued({
                     ...order, invoice: result.data, issuedAt: Date.now()
-                });
+                }, checkout);
             }
             if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
             return res.json({ success: true, data: paidOrderSummary(order) });
         } catch (error) {
+            if (error instanceof PaymentTrackingConflict) return res.status(409).json({ success: false, error: error.message });
             console.error('Payable checkout failed:', error.name);
             return res.status(503).json({ success: false, error: 'Payable checkout unavailable. Retry the same order ID; do not pay another invoice.' });
+        } finally {
+            if (checkoutLocked) {
+                try { await premiumPaidOrderStore.releaseCheckoutLease(identity.iaddress, checkout.token); }
+                catch (error) { console.error('Premium checkout lease release failed:', error.name); }
+            }
         }
     });
 
@@ -420,14 +480,105 @@ export function createVerusLoginRouter({
             const order = await premiumPaidOrderStore.get(req.params.orderId);
             if (!order || order.iaddress !== identity.iaddress) return res.status(404).json({ success: false, error: 'Payable order not found.' });
             const age = Date.now() - (order.issuedAt ?? order.createdAt);
-            if (!order.invoice || order.candidate || age < 0 || age > 120000) return res.status(409).json({ success: false, error: 'This order cannot display a fresh payment QR. Do not repay an existing transaction.' });
+            if (!order.invoice || order.candidate || order.removedAt !== undefined || age < 0 || age > 120000) return res.status(409).json({ success: false, error: 'This order cannot display a fresh payment QR. Do not repay an existing transaction.' });
             const qrCode = await makeQrCode(order.invoice.deepLink);
+            const account = await premiumPaidOrderStore.getAccount(identity.iaddress);
             if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+            if (account.hasUnexpiredSubscription || account.pendingOrders.some(pending =>
+                pending.orderId !== order.orderId && pending.candidate)) {
+                return res.status(409).json({ success: false,
+                    error: 'An existing payment or subscription was found. Refresh status; do not pay again.' });
+            }
             return res.json({ success: true, data: { orderId: order.orderId, payable: true, qrCode,
                 deepLink: order.invoice.deepLink, expiryHeight: order.invoice.expiryHeight } });
         } catch (error) {
             console.error('Payable invoice display failed:', error.name);
             return res.status(503).json({ success: false, error: 'Payment QR unavailable. Do not send a second payment.' });
+        }
+    });
+
+    router.post('/premium-paid-orders/:orderId/remove', async (req, res) => {
+        const identity = await authenticatedIdentity(req, res);
+        if (!identity) return;
+        if (!checkoutAvailable()) return res.status(503).json({ success: false, error: 'Payable checkout is disabled.' });
+        if (req.body && (Array.isArray(req.body) || Object.keys(req.body).length)) {
+            return res.status(400).json({ success: false, error: 'Checkout removal does not accept payment or invoice inputs.' });
+        }
+        const state = getState(req);
+        const token = randomBytes(16).toString('hex');
+        let locked = false;
+        try {
+            locked = await premiumPaidOrderStore.acquireCheckoutLease(identity.iaddress, token);
+            if (!locked) return res.status(409).json({ success: false,
+                error: 'A checkout is already being checked. Refresh status and retry removal.' });
+            const order = await premiumPaidOrderStore.get(req.params.orderId);
+            if (!order || order.iaddress !== identity.iaddress) return res.status(404).json({ success: false, error: 'Payable order not found.' });
+            if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+            if (order.candidate) return res.status(409).json({ success: false,
+                error: 'This checkout has a payment awaiting verification and cannot be removed. Do not pay again.' });
+            if (order.invoice) {
+                const discovery = await findPremiumPayment({ apiUrl, invoiceServiceToken,
+                    invoiceDeepLink: order.invoice.deepLink, fetchImpl });
+                if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+                if (discovery.payment) {
+                    await premiumPaidOrderStore.recordCandidate(order, discovery.payment);
+                    if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+                    return res.status(409).json({ success: false,
+                        error: 'Payment found. This checkout cannot be removed. Refresh status; do not pay again.' });
+                }
+                if (discovery.status !== 'expired') return res.status(409).json({ success: false,
+                    error: discovery.status === 'ambiguous'
+                        ? 'Multiple payments match this checkout. It cannot be removed. Submit the transaction hash manually; do not pay again.'
+                        : 'This invoice is still valid. Only expired, unpaid checkouts can be removed.' });
+            } else {
+                const age = Date.now() - order.priceTimestampMs;
+                if (!Number.isFinite(age) || age <= 300000) return res.status(409).json({ success: false,
+                    error: 'This quote has not expired. Only expired, unpaid checkouts can be removed.' });
+            }
+            if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+            await premiumPaidOrderStore.removeUnpaidOrder(order, token);
+            if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+            return res.json({ success: true, data: { orderId: order.orderId, removed: true } });
+        } catch (error) {
+            if (error instanceof PaymentTrackingConflict) return res.status(409).json({ success: false, error: error.message });
+            console.error('Checkout removal failed:', error.name);
+            return res.status(503).json({ success: false,
+                error: 'Checkout removal unavailable. Payment status could not be safely checked. Retry; do not pay again.' });
+        } finally {
+            if (locked) {
+                try { await premiumPaidOrderStore.releaseCheckoutLease(identity.iaddress, token); }
+                catch (error) { console.error('Premium checkout lease release failed:', error.name); }
+            }
+        }
+    });
+
+    router.post('/premium-paid-orders/:orderId/check-payment', async (req, res) => {
+        const identity = await authenticatedIdentity(req, res);
+        if (!identity) return;
+        if (!checkoutAvailable()) return res.status(503).json({ success: false, error: 'Payable checkout is disabled.' });
+        if (req.body && (Array.isArray(req.body) || Object.keys(req.body).length)) {
+            return res.status(400).json({ success: false, error: 'Payment discovery does not accept transaction or invoice inputs.' });
+        }
+        const state = getState(req);
+        try {
+            let order = await premiumPaidOrderStore.get(req.params.orderId);
+            if (!order || order.iaddress !== identity.iaddress) return res.status(404).json({ success: false, error: 'Payable order not found.' });
+            if (!order.invoice) return res.status(409).json({ success: false, error: 'This payable invoice has not been issued yet.' });
+            let discoveryStatus = null;
+            if (!order.candidate) {
+                const discovery = await findPremiumPayment({ apiUrl, invoiceServiceToken,
+                    invoiceDeepLink: order.invoice.deepLink, fetchImpl });
+                if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+                discoveryStatus = discovery.status;
+                if (discovery.payment) order = await premiumPaidOrderStore.recordCandidate(order, discovery.payment);
+            }
+            if (getState(req) !== state) return res.status(401).json({ success: false, error: 'Session expired.' });
+            return res.json({ success: true, data: { ...paidOrderSummary(order), discoveryStatus } });
+        } catch (error) {
+            if (error instanceof PaymentTrackingConflict) return res.status(409).json({ success: false, error: error.message });
+            console.error('Automatic payment detection failed:', error.name);
+            return res.status(503).json({ success: false,
+                error: 'Automatic payment detection unavailable. Retry or submit the transaction hash manually. Do not pay again.' });
         }
     });
 

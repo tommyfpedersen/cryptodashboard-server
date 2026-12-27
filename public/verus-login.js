@@ -15,6 +15,7 @@ function initVerusLogin() {
     const accountBalance = document.getElementById('verus-account-balance');
     const accountStatus = document.getElementById('verus-account-status');
     const premiumStatus = document.getElementById('verus-premium-status');
+    const premiumPrice = document.getElementById('verus-premium-price');
     const checkoutButton = document.getElementById('verus-checkout-button');
     const refreshButton = document.getElementById('verus-premium-refresh-button');
     const accessStatus = document.getElementById('verus-premium-access-status');
@@ -25,17 +26,22 @@ function initVerusLogin() {
     const paidQr = document.getElementById('verus-paid-invoice-qr');
     const paidLink = document.getElementById('verus-paid-invoice-link');
     const paidInvoiceButton = document.getElementById('verus-paid-invoice-button');
+    const paidManualFallback = document.getElementById('verus-paid-manual-fallback');
     const paidForm = document.getElementById('verus-paid-payment-form');
     const paidTxid = document.getElementById('verus-paid-transaction-id');
     const paidStatus = document.getElementById('verus-paid-status');
     const paidSubmitButton = document.getElementById('verus-paid-submit-button');
     let paidOrderId, checkoutRequestId, paidController, accessController, balanceController, controller, pollTimer;
+    let quoteController, paymentPollController, paymentPollTimer, removalController;
     let checkoutAvailable = false;
     let canBuyPremium = false;
     let loggedIn = false;
     let sessionUncertain = false;
+    const supportedPlan = (priceUsd, durationDays) =>
+        (priceUsd === '9.00' && durationDays === 30) || (priceUsd === '0.10' && durationDays === 2);
 
     function clearPayment() {
+        stopPaymentPolling();
         paidController?.abort();
         paidOrderId = null;
         paidView.hidden = true;
@@ -44,15 +50,21 @@ function initVerusLogin() {
         paidLink.hidden = true;
         paidLink.removeAttribute('href');
         paidTxid.value = '';
+        paidManualFallback.hidden = true;
+        paidManualFallback.open = false;
         paidStatus.textContent = '';
         paidInvoiceButton.disabled = false;
+        paidInvoiceButton.hidden = false;
         paidSubmitButton.disabled = false;
         checkoutButton.disabled = false;
     }
 
     function showIdentity(identity) {
         clearPayment();
+        removalController?.abort();
         accessController?.abort();
+        quoteController?.abort();
+        premiumPrice.textContent = '';
         checkoutAvailable = false;
         canBuyPremium = false;
         checkoutButton.hidden = true;
@@ -78,8 +90,88 @@ function initVerusLogin() {
     async function request(url, options = {}) {
         const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', ...options });
         const result = await response.json();
-        if (!response.ok || result.success !== true) throw new Error(result.error || 'Verus login request failed.');
+        if (!response.ok || result.success !== true) {
+            const error = new Error(result.error || 'Verus login request failed.');
+            error.status = response.status;
+            throw error;
+        }
         return result;
+    }
+
+    async function loadPremiumQuote() {
+        quoteController?.abort();
+        quoteController = new AbortController();
+        const { signal } = quoteController;
+        premiumPrice.textContent = 'Loading VRSC premium price...';
+        try {
+            const { data } = await request('/auth/premium-quote', { signal });
+            if (signal.aborted) return;
+            if (data?.priceUsd !== '9.00' || data.durationDays !== 30 ||
+                typeof data.amountVrsc !== 'string' || !/^\d+\.\d{8}$/.test(data.amountVrsc) ||
+                !Number.isFinite(Number(data.amountVrsc)) || Number(data.amountVrsc) <= 0) {
+                throw new Error('Invalid premium price response.');
+            }
+            premiumPrice.textContent = `Estimated price: $${data.priceUsd} for ${data.durationDays} days — ${data.amountVrsc} VRSC. The invoice fixes the amount when you buy.`;
+        } catch (error) {
+            if (signal.aborted) return;
+            console.error('Premium price lookup failed:', error);
+            premiumPrice.textContent = error.message;
+        }
+    }
+
+    function stopPaymentPolling() {
+        clearTimeout(paymentPollTimer);
+        paymentPollController?.abort();
+        paymentPollController = null;
+    }
+
+    function startPaymentPolling(orderId) {
+        stopPaymentPolling();
+        paymentPollController = new AbortController();
+        const { signal } = paymentPollController;
+        async function poll() {
+            if (signal.aborted || !loggedIn || !dialog.open || paidOrderId !== orderId) return;
+            try {
+                if (!document.hidden) {
+                    const { data } = await request(`/auth/premium-paid-orders/${orderId}/check-payment`, { method: 'POST', signal });
+                    if (signal.aborted) return;
+                    if (data?.candidate === null
+                        ? !['not_found', 'ambiguous', 'expired'].includes(data.discoveryStatus)
+                        : ![null, 'matched'].includes(data?.discoveryStatus)) {
+                        throw new Error('Invalid automatic payment update.');
+                    }
+                    showPaidOrder(data, orderId);
+                    if (data.candidate) {
+                        paidQr.hidden = true;
+                        paidQr.removeAttribute('src');
+                        paidLink.hidden = true;
+                        paidLink.removeAttribute('href');
+                    } else if (data.discoveryStatus === 'expired' || data.discoveryStatus === 'ambiguous') {
+                        paidManualFallback.hidden = false;
+                        paidQr.hidden = true;
+                        paidQr.removeAttribute('src');
+                        paidLink.hidden = true;
+                        paidLink.removeAttribute('href');
+                        paidStatus.textContent = data.discoveryStatus === 'expired'
+                            ? 'No payment found before this invoice expired. Refresh status before starting a new checkout.'
+                            : 'Multiple payments match this invoice. Submit the transaction hash manually. Do not pay again.';
+                        stopPaymentPolling();
+                    } else {
+                        paidStatus.textContent = 'Waiting for your payment. Scan the QR with Verus Mobile and pay only once.';
+                    }
+                    await loadPremiumAccount();
+                }
+            } catch (error) {
+                if (signal.aborted) return;
+                console.error('Automatic payment update failed:', error);
+                paidStatus.textContent = error.message;
+                paidManualFallback.hidden = error.status === 401;
+                if (error.status === 401) stopPaymentPolling();
+            } finally {
+                if (!signal.aborted && paidOrderId === orderId) paymentPollTimer = setTimeout(poll, 10000);
+            }
+        }
+        void poll();
     }
 
     async function loadBalance() {
@@ -104,9 +196,11 @@ function initVerusLogin() {
     function renderSubscriptions(data) {
         const labels = { active: 'Active', scheduled: 'Scheduled', expired: 'Expired', suspended: 'Paused' };
         const rows = data.history.map(entry => {
+            const durationDays = entry.priceUsd === '0.10' ? 2 : 30;
             if (!/^paid-[a-f0-9]{32}$/.test(entry.orderId) || !Object.hasOwn(labels, entry.status) ||
-                entry.priceUsd !== '0.10' || typeof entry.amountVrsc !== 'string' || !/^\d+\.\d{8}$/.test(entry.amountVrsc) ||
-                !Number.isSafeInteger(entry.startsAt) || !Number.isSafeInteger(entry.endsAt) || entry.endsAt <= entry.startsAt) {
+                !supportedPlan(entry.priceUsd, durationDays) || typeof entry.amountVrsc !== 'string' || !/^\d+\.\d{8}$/.test(entry.amountVrsc) ||
+                !Number.isSafeInteger(entry.startsAt) || !Number.isSafeInteger(entry.endsAt) ||
+                entry.endsAt - entry.startsAt !== durationDays * 86400000) {
                 throw new Error('Invalid subscription history response.');
             }
             const row = document.createElement('li');
@@ -125,6 +219,7 @@ function initVerusLogin() {
             if (!/^paid-[a-f0-9]{32}$/.test(order.orderId) || typeof order.resumable !== 'boolean') {
                 throw new Error('Invalid pending checkout response.');
             }
+            if (order.orderId === paidOrderId) return null;
             const row = document.createElement('li');
             const text = document.createElement('p');
             text.textContent = order.candidate ? 'Payment awaiting verification. Do not pay again.' : 'Unfinished checkout.';
@@ -134,15 +229,51 @@ function initVerusLogin() {
             button.disabled = !data.checkoutAvailable;
             button.addEventListener('click', () => loadPaidOrder(order.orderId));
             row.appendChild(text);
-            row.appendChild(button);
+            const actions = document.createElement('div');
+            actions.className = 'verus-checkout-actions';
+            actions.appendChild(button);
+            if (!order.candidate && !order.resumable) {
+                const removeButton = document.createElement('button');
+                removeButton.type = 'button';
+                removeButton.textContent = 'Remove checkout';
+                removeButton.disabled = !data.checkoutAvailable;
+                removeButton.addEventListener('click', () => removeCheckout(order.orderId, removeButton));
+                actions.appendChild(removeButton);
+            }
+            row.appendChild(actions);
             return row;
         });
         history.replaceChildren(...rows);
-        pendingOrders.replaceChildren(...pending);
+        pendingOrders.replaceChildren(...pending.filter(row => row !== null));
         historyStatus.textContent = rows.length ? '' : 'No paid subscriptions yet.';
     }
 
-    async function loadPremiumAccount() {
+    async function removeCheckout(orderId, button) {
+        if (!loggedIn || !checkoutAvailable) return;
+        removalController?.abort();
+        const current = new AbortController();
+        removalController = current;
+        const { signal } = current;
+        button.disabled = true;
+        accountStatus.textContent = 'Checking payment before removing checkout...';
+        try {
+            const { data } = await request(`/auth/premium-paid-orders/${orderId}/remove`, { method: 'POST', signal });
+            if (signal.aborted) return;
+            if (data?.orderId !== orderId || data.removed !== true) throw new Error('Invalid checkout removal response.');
+            await loadPremiumAccount();
+            if (!signal.aborted) accountStatus.textContent = 'Checkout removed.';
+        } catch (error) {
+            if (signal.aborted) return;
+            console.error('Checkout removal failed:', error);
+            await loadPremiumAccount();
+            if (!signal.aborted) accountStatus.textContent = error.message;
+        } finally {
+            if (!signal.aborted) button.disabled = !checkoutAvailable;
+            if (removalController === current) removalController = null;
+        }
+    }
+
+    async function loadPremiumAccount({ openForPurchase = false } = {}) {
         accessController?.abort();
         accessController = new AbortController();
         const { signal } = accessController;
@@ -175,11 +306,24 @@ function initVerusLogin() {
                 ? `Premium active until ${new Date(data.expiresAt).toLocaleString()}. Remaining: ${days} ${days === 1 ? 'day' : 'days'}, ${hours} ${hours === 1 ? 'hour' : 'hours'}, ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`
                 : data.hasUnexpiredSubscription
                     ? `Premium is paused or scheduled. Subscription period ends ${new Date(data.subscriptionEndsAt).toLocaleString()}. Refresh status; no new payment is needed.`
-                    : data.pendingOrders.some(order => order.resumable) ? 'Payment pending. Continue your existing checkout below.'
-                        : data.checkoutAvailable ? 'Premium expired or not yet purchased. $0.10 for 2 days.' : 'Premium checkout is currently disabled.';
+                    : data.pendingOrders.some(order => order.resumable) ? paidOrderId
+                        ? 'Payment pending. Follow the checkout below; do not pay again.'
+                        : 'Payment pending. Continue your existing checkout below.'
+                        : data.checkoutAvailable ? 'Premium expired or not yet purchased. $9.00 for 30 days.' : 'Premium checkout is currently disabled.';
+            if (openForPurchase && loggedIn && checkoutAvailable && !data.hasUnexpiredSubscription) {
+                title.textContent = 'Your account';
+                loginView.hidden = true;
+                accountView.hidden = false;
+                if (!dialog.open) dialog.showModal();
+                await Promise.all([loadBalance(), loadPremiumQuote()]);
+                if (signal.aborted) return;
+            }
             if (paidOrderId && data.history.some(entry => entry.orderId === paidOrderId)) {
                 clearPayment();
                 premiumStatus.textContent = '';
+            } else if (!paidOrderId && checkoutAvailable && dialog.open) {
+                const pending = data.pendingOrders.find(order => order.candidate || order.resumable);
+                if (pending) await loadPaidOrder(pending.orderId);
             }
         } catch (error) {
             if (signal.aborted) return;
@@ -238,7 +382,8 @@ function initVerusLogin() {
                     if (approval.status === 'approved') {
                         showIdentity(approval.data);
                         login.disabled = false;
-                        dialog.close();
+                        await loadPremiumAccount({ openForPurchase: true });
+                        if (!signal.aborted && !loginView.hidden) dialog.close();
                         return;
                     }
                     if (approval.status !== 'pending') throw new Error(approval.error || 'Login was not approved.');
@@ -250,8 +395,10 @@ function initVerusLogin() {
     }
     function showPaidOrder(data, expectedId) {
         if (data?.payable !== true || data.orderId !== expectedId || !/^paid-[a-f0-9]{32}$/.test(data.orderId) ||
-            data.priceUsd !== '0.10' || data.durationDays !== 2 || data.minimumConfirmations !== 6 ||
+            !supportedPlan(data.priceUsd, data.durationDays) || data.minimumConfirmations !== 6 ||
             typeof data.amountVrsc !== 'string' || !/^\d+\.\d{8}$/.test(data.amountVrsc)) throw new Error('Invalid payable order response.');
+        paidManualFallback.hidden = true;
+        paidManualFallback.open = false;
         paidOrderId = data.orderId;
         if (data.preparing === true) {
             checkoutRequestId = data.orderId.slice(5);
@@ -263,8 +410,9 @@ function initVerusLogin() {
         }
         checkoutRequestId = null;
         paidView.hidden = false;
-        premiumStatus.textContent = `$0.10 for 2 days — ${data.amountVrsc} VRSC.`;
+        premiumStatus.textContent = `$${data.priceUsd} for ${data.durationDays} days — ${data.amountVrsc} VRSC`;
         paidInvoiceButton.disabled = Boolean(data.candidate);
+        paidInvoiceButton.hidden = Boolean(data.candidate) || !paidQr.hidden;
         if (data.candidate) paidTxid.value = data.candidate.txid;
         paidStatus.textContent = data.candidate
             ? `Payment submitted. ${!data.latestCheck ? 'Awaiting automatic verification and 6 confirmations.' :
@@ -279,18 +427,24 @@ function initVerusLogin() {
         const { signal } = paidController;
         checkoutButton.disabled = true;
         premiumStatus.textContent = 'Preparing premium checkout...';
+        let ready = false;
         try {
             const { data } = await request('/auth/premium-checkout', {
                 method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId }), signal
             });
             if (signal.aborted) return;
             showPaidOrder(data, `paid-${requestId}`);
+            ready = data.preparing !== true;
         } catch (error) {
             if (signal.aborted) return;
             console.error('Payable checkout failed:', error);
             if (error.message === 'Unissued quote expired. Create a new payable order.') checkoutRequestId = null;
             premiumStatus.textContent = error.message;
         } finally { if (!signal.aborted) checkoutButton.disabled = false; }
+        if (ready && paidOrderId === `paid-${requestId}`) {
+            if (paidInvoiceButton.disabled) startPaymentPolling(paidOrderId);
+            else await showPaymentInvoice();
+        }
     }
     async function loadPaidOrder(orderId) {
         if (!loggedIn || !checkoutAvailable) return;
@@ -302,6 +456,8 @@ function initVerusLogin() {
             if (signal.aborted) return;
             if (data.preparing === true) { await createCheckout(orderId.slice(5)); return; }
             showPaidOrder(data, orderId);
+            if (data.candidate) startPaymentPolling(orderId);
+            else await showPaymentInvoice();
         } catch (error) {
             if (signal.aborted) return;
             console.error('Pending checkout lookup failed:', error);
@@ -310,19 +466,20 @@ function initVerusLogin() {
     }
     login.addEventListener('click', async () => {
         if (loggedIn || sessionUncertain) {
+            if (dialog.open && !accountView.hidden) return;
             title.textContent = 'Your account';
             loginView.hidden = true;
             accountView.hidden = false;
             if (!dialog.open) dialog.showModal();
-            if (loggedIn) await Promise.all([loadBalance(), loadPremiumAccount()]);
+            if (loggedIn) await Promise.all([loadBalance(), loadPremiumAccount(), loadPremiumQuote()]);
         } else await startLogin();
     });
     retry.addEventListener('click', startLogin);
-    refreshButton.addEventListener('click', () => loggedIn ? loadPremiumAccount() : undefined);
+    refreshButton.addEventListener('click', () => loggedIn ? Promise.all([loadPremiumAccount(), loadPremiumQuote()]) : undefined);
     checkoutButton.addEventListener('click', () => {
         if (loggedIn && canBuyPremium) return createCheckout(checkoutRequestId ?? crypto.randomUUID().replace(/-/g, ''));
     });
-    paidInvoiceButton.addEventListener('click', async () => {
+    async function showPaymentInvoice() {
         if (!loggedIn || !paidOrderId || !checkoutAvailable) return;
         paidController?.abort();
         paidController = new AbortController();
@@ -339,13 +496,20 @@ function initVerusLogin() {
             paidQr.hidden = false;
             paidLink.href = data.deepLink;
             paidLink.hidden = false;
-            paidStatus.textContent = `Pay once, then submit the transaction hash. Invoice expires at block ${data.expiryHeight}.`;
+            paidInvoiceButton.hidden = true;
+            paidStatus.textContent = `Scan with Verus Mobile and pay once. Payment is detected automatically. Invoice expires at block ${data.expiryHeight}.`;
         } catch (error) {
             if (signal.aborted) return;
             console.error('Payable invoice display failed:', error);
             paidStatus.textContent = error.message;
-        } finally { if (!signal.aborted) paidInvoiceButton.disabled = false; }
-    });
+        } finally {
+            if (!signal.aborted) {
+                paidInvoiceButton.disabled = false;
+                if (paidOrderId === orderId) startPaymentPolling(orderId);
+            }
+        }
+    }
+    paidInvoiceButton.addEventListener('click', showPaymentInvoice);
     paidForm.addEventListener('submit', async event => {
         event.preventDefault();
         if (!loggedIn || !paidOrderId || !checkoutAvailable) return;
@@ -367,6 +531,7 @@ function initVerusLogin() {
             paidLink.hidden = true;
             paidLink.removeAttribute('href');
             await loadPremiumAccount();
+            if (paidOrderId === orderId) startPaymentPolling(orderId);
         } catch (error) {
             if (signal.aborted) return;
             console.error('Paid payment submission failed:', error);
@@ -376,8 +541,13 @@ function initVerusLogin() {
     document.getElementById('verus-login-close').addEventListener('click', () => dialog.close());
     dialog.addEventListener('close', () => {
         stopPolling();
+        if (removalController) {
+            removalController.abort();
+            accountStatus.textContent = '';
+        }
         balanceController?.abort();
         accessController?.abort();
+        quoteController?.abort();
         clearPayment();
         refreshButton.disabled = false;
         login.disabled = false;
@@ -401,6 +571,7 @@ function initVerusLogin() {
             const result = await response.json();
             if (!response.ok || result.success !== true) throw new Error(result.error || 'Unable to verify your login.');
             showIdentity(result.data);
+            await loadPremiumAccount({ openForPurchase: true });
         })
         .catch(error => {
             console.error('Verus session check failed:', error);

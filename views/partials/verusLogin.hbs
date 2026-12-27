@@ -15,7 +15,8 @@
         <section class="verus-premium" aria-labelledby="verus-premium-title">
             <h3 id="verus-premium-title">Premium</h3>
             <p id="verus-premium-access-status" role="status" aria-live="polite"></p>
-            <button id="verus-checkout-button" type="button" hidden>Buy premium — $0.10 / 2 days</button>
+            <p id="verus-premium-price" role="status" aria-live="polite"></p>
+            <button id="verus-checkout-button" type="button" hidden>Buy premium — $9.00 / 30 days</button>
             <button id="verus-premium-refresh-button" type="button">Refresh status</button>
             <p id="verus-premium-status" role="status" aria-live="polite"></p>
             <ul id="verus-pending-orders" class="verus-subscription-history"></ul>
@@ -24,11 +25,14 @@
                 <button id="verus-paid-invoice-button" type="button">Show payment invoice</button>
                 <img id="verus-paid-invoice-qr" width="240" height="240" alt="Payable premium invoice" hidden>
                 <a id="verus-paid-invoice-link" hidden>Open payment invoice in Verus Mobile</a>
-                <form id="verus-paid-payment-form">
-                    <label for="verus-paid-transaction-id">Paid transaction hash</label>
-                    <input id="verus-paid-transaction-id" type="text" required maxlength="64" pattern="[a-fA-F0-9]{64}" autocomplete="off">
-                    <button id="verus-paid-submit-button" type="submit">Submit payment for activation</button>
-                </form>
+                <details id="verus-paid-manual-fallback" hidden>
+                    <summary>Submit transaction hash manually if detection is delayed</summary>
+                    <form id="verus-paid-payment-form">
+                        <label for="verus-paid-transaction-id">Paid transaction hash</label>
+                        <input id="verus-paid-transaction-id" type="text" required maxlength="64" pattern="[a-fA-F0-9]{64}" autocomplete="off">
+                        <button id="verus-paid-submit-button" type="submit">Submit payment for activation</button>
+                    </form>
+                </details>
                 <p id="verus-paid-status" role="status" aria-live="polite"></p>
             </div>
             <h4>Subscription history</h4>

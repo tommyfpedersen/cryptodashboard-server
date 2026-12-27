@@ -1,7 +1,89 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { createPremiumPaymentRechecker, startPremiumPaymentRechecks, paymentRecheckInterval } from './premiumPaymentRechecks.js';
 import { PaymentRecheckLeaseLost } from './premiumOrders.js';
+
+const serverSource = await readFile(new URL('../../index.js', import.meta.url), 'utf8');
+const startupSource = serverSource.slice(serverSource.indexOf('const server = app.listen('));
+
+function startupFixture({ ready = false, enabled = true, checkout = true } = {}) {
+    const redisClient = new EventEmitter();
+    redisClient.isReady = ready;
+    const server = new EventEmitter();
+    const starts = [];
+    const logs = [];
+    const store = {};
+    const paidOrderStore = {};
+    let onListen;
+    let stops = 0;
+    runInNewContext(startupSource, {
+        PORT: 0, redisClient, premiumOrderStore: store, premiumPaidOrderStore: paidOrderStore,
+        process: { env: { PREMIUM_PAYMENT_RECHECKS_ENABLED: String(enabled), PREMIUM_CHECKOUT_ENABLED: String(checkout) } },
+        app: { listen(port, callback) { onListen = callback; return server; } },
+        console: { log(...args) { logs.push(args); } },
+        startPremiumPaymentRechecks(options) { starts.push(options); return async () => { stops++; }; }
+    });
+    onListen();
+    return { redisClient, server, starts, logs, store, paidOrderStore, get stops() { return stops; } };
+}
+
+test('server startup waits for Redis readiness and starts payment monitoring exactly once', () => {
+    const f = startupFixture();
+    assert.equal(f.starts.length, 0);
+    assert.ok(f.logs.some(([message]) => message === 'Premium payment rechecks waiting for Redis to become ready'));
+    f.redisClient.isReady = true;
+    f.redisClient.emit('ready');
+    f.redisClient.emit('ready');
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.starts[0].store, f.store);
+    assert.equal(f.starts[0].paidOrderStore, f.paidOrderStore);
+    f.server.emit('close');
+    assert.equal(f.stops, 1);
+});
+
+test('closing before Redis is ready cancels the pending payment worker start', () => {
+    const f = startupFixture();
+    f.server.emit('close');
+    assert.equal(f.redisClient.listenerCount('ready'), 0);
+    f.redisClient.isReady = true;
+    f.redisClient.emit('ready');
+    assert.equal(f.starts.length, 0);
+    assert.equal(f.stops, 0);
+});
+
+test('ready Redis starts immediately while payment feature flags remain respected', () => {
+    const f = startupFixture({ ready: true, checkout: false });
+    assert.equal(f.starts.length, 1);
+    assert.equal(f.starts[0].paidOrderStore, undefined);
+    assert.equal(f.redisClient.listenerCount('ready'), 0);
+    f.server.emit('close');
+    assert.equal(f.stops, 1);
+    const disabled = startupFixture({ enabled: false });
+    assert.equal(disabled.starts.length, 0);
+    assert.equal(disabled.redisClient.listenerCount('ready'), 0);
+});
+
+test('cycle logging explains unavailable storage without exposing arbitrary private error messages', async () => {
+    for (const [message, expected] of [
+        ['Premium order storage is unavailable', 'Premium order storage is unavailable'],
+        ['Premium payment storage is unavailable', 'Premium payment storage is unavailable'],
+        ['private-invoice and private-token must not leak', 'Error']
+    ]) {
+        const f = fixture();
+        f.store.acquireRecheckLease = async () => { throw new Error(message); };
+        const stop = startPremiumPaymentRechecks(f.options);
+        try {
+            await new Promise(resolve => setImmediate(resolve));
+            assert.deepEqual(f.logs, [['Premium payment recheck cycle failed:', expected]]);
+            assert.doesNotMatch(JSON.stringify(f.logs), /private-/);
+        } finally {
+            await stop();
+        }
+    }
+});
 
 function fixture() {
     const orderId = `preview-${'a'.repeat(32)}`;

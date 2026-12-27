@@ -9,6 +9,24 @@ import { getCurrenciesConfig } from '../currencies/currenciesConfig.js';
 
 const baseUrl = 'http://localhost:9009/';
 
+test('unused-address responses without currencybalance are empty balances, not lookup failures', async () => {
+    assert.deepEqual(await getAddressCurrencyBalances(baseUrl, 'vrsc', 'unused-address', {
+        fetchImpl: async () => Response.json({ result: { balance: 0, received: 0 } })
+    }), {});
+    for (const payload of [
+        { result: {} },
+        { result: { balance: 0 } },
+        { result: { balance: 1, received: 1 } },
+        { result: { balance: 0, received: 0, currencybalance: null } },
+        { result: { balance: 0, received: 0, currencybalance: [] } },
+        { result: { balance: 0, received: 0 }, error: { code: -1, message: 'RPC unavailable' } }
+    ]) {
+        await assert.rejects(getAddressCurrencyBalances(baseUrl, 'vrsc', 'unused-address', {
+            fetchImpl: async () => Response.json(payload)
+        }), /Invalid address balance response/);
+    }
+});
+
 test('address balance requests stay pending until the 30-second timeout and then fail explicitly', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     t.mock.method(AbortSignal, 'timeout', delay => {

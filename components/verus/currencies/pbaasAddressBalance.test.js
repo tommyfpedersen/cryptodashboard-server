@@ -256,17 +256,32 @@ test('invalid inputs never call RPC and empty balances differ from all-chain fai
     assert.equal(result.html, undefined);
 });
 
-test('Premium card renders after Stats and before chain cards, with a named address input', async () => {
+test('premium features follow News and the protected balance card follows Stats with a named address input', async () => {
     const handlebars = hbs.create().handlebars;
     for (const name of ['header', 'disclaimer', 'newsCard', 'currencyCards', 'statsCards', 'footer', 'verusLogin']) {
         handlebars.registerPartial(name, '');
     }
     handlebars.registerPartial('pbaasCards', '<span id="test-chain-cards"></span>');
+    handlebars.registerPartial('newsCard',
+        await readFile(new URL('../../../views/partials/newsCard.hbs', import.meta.url), 'utf8'));
+    handlebars.registerPartial('premiumFeaturesCard',
+        await readFile(new URL('../../../views/partials/premiumFeaturesCard.hbs', import.meta.url), 'utf8'));
     handlebars.registerPartial('pbaasAddressBalanceCard',
         await readFile(new URL('../../../views/partials/pbaasAddressBalanceCard.hbs', import.meta.url), 'utf8'));
     const source = await readFile(new URL('../../../views/main.hbs', import.meta.url), 'utf8');
     const html = handlebars.compile(source)({});
+    assert.match(html, /id="news-card"/);
+    assert.ok(html.indexOf('id="news-card"') < html.indexOf('id="premium-features-card"'));
+    assert.ok(html.indexOf('id="premium-features-card"') < html.indexOf('id="Currencies"'));
+    const features = html.match(/id="premium-features-card"[\s\S]*?<\/ul>/)[0];
+    assert.match(features, />Premium</);
+    assert.match(features, /\$9\.00 USD \/ month/);
+    assert.match(features, /30 days/);
+    for (const name of ['Sorting Cards', 'Create Boards', 'PBaaS Address Balance']) assert.ok(features.includes(name));
     assert.ok(html.indexOf('id="Stats"') < html.indexOf('id="Premium"'));
+    const premiumGroup = html.match(/<span class="project" id="Premium" data-text="Premium">([\s\S]*?)<\/span>/)[1];
+    assert.match(premiumGroup, /<svg width="16" height="16" viewBox="0 0 24 24" fill="#444"/);
+    assert.ok(premiumGroup.includes('d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"'));
     assert.ok(html.indexOf('id="Premium"') < html.indexOf('id="pbaas-address-balance-card"'));
     assert.ok(html.indexOf('id="pbaas-address-balance-card"') < html.indexOf('id="test-chain-cards"'));
     assert.match(html, /for="pbaas-address-balance"/);
@@ -274,6 +289,7 @@ test('Premium card renders after Stats and before chain cards, with a named addr
 });
 
 const browserSource = await readFile(new URL('../../../public/main-004.js', import.meta.url), 'utf8');
+const premiumSource = await readFile(new URL('../../../public/premium-access.js', import.meta.url), 'utf8');
 
 function browserFixture(responses, accessResponse) {
     const elements = new Map();
@@ -299,13 +315,16 @@ function browserFixture(responses, accessResponse) {
         return elements.get(id);
     }
     const requests = [];
-    runInNewContext(`${browserSource}\ninitPbaasAddressBalance();`, {
+    runInNewContext(`${premiumSource}\n${browserSource}\ninitDashboardPremiumAccess();\ninitPbaasAddressBalance();`, {
         AbortController, encodeURIComponent,
         setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { callback, delay }); return id; },
         clearTimeout(id) { timers.delete(id); },
         console: { error() {} },
         document: {
-            addEventListener(name, listener) { events.set(name, listener); },
+            addEventListener(name, listener) {
+                if (!events.has(name)) events.set(name, []);
+                events.get(name).push(listener);
+            },
             visibilityState: 'visible',
             querySelector: element,
             createElement() {
@@ -322,8 +341,11 @@ function browserFixture(responses, accessResponse) {
     return {
         ready: new Promise(resolve => setImmediate(resolve)),
         setAccess(callback) { access = callback; },
-        async sessionChanged() { events.get('verus-session-changed')(); await new Promise(resolve => setImmediate(resolve)); },
-        refreshAccess: () => events.get('verus-premium-changed')(),
+        async sessionChanged() {
+            await Promise.all(events.get('verus-session-changed').map(listener => listener()));
+            await new Promise(resolve => setImmediate(resolve));
+        },
+        refreshAccess: () => Promise.all(events.get('verus-premium-changed').map(listener => listener())),
         timers,
         requests,
         form: element('#pbaas-address-balance-form'),

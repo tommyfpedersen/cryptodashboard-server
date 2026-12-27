@@ -4,8 +4,9 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    {{!-- <meta http-equiv="expires" content="0"> --}}
-    <link rel="stylesheet" type="text/css" href="/styles-004.css?version=1.0.48">
+    {{!--
+    <meta http-equiv="expires" content="0"> --}}
+    <link rel="stylesheet" type="text/css" href="/styles-004.css?version=1.0.58">
     <link rel="icon" type="image/x-icon" href="/icons/favicon.ico">
     <script src="chart.js"></script>
     <script>
@@ -60,7 +61,7 @@
         function buildChart(context) {
             // Get the canvas ID to track this chart
             var canvasId = context.canvas.id;
-            
+
             // Destroy existing chart if it exists
             if (chartRegistry[canvasId]) {
                 chartRegistry[canvasId].destroy();
@@ -133,10 +134,10 @@
                     },
                 }
             });
-            
+
             // Store chart reference for cleanup
             chartRegistry[canvasId] = chart;
-            
+
             // clear chart data
             dataArray = [];
         }
@@ -148,7 +149,36 @@
     {{> header}}
 
     <div class="side-menu"></div>
-    <div class="section">
+    <div class="dashboard-board-bar" id="dashboard-board-controls">
+        <div id="dashboard-board-tabs" role="tablist" aria-label="Dashboard boards"></div>
+        <button id="dashboard-board-add" type="button" aria-label="Add board" title="Add an empty board">+</button>
+    </div>
+    <p id="dashboard-layout-access-status" class="dashboard-board-message" role="status" aria-live="polite">Checking
+        premium access...</p>
+    <p id="dashboard-board-status" class="dashboard-board-message" role="status" aria-live="polite" hidden></p>
+    <p id="dashboard-board-empty" class="dashboard-board-message" hidden>No cards are shown on this board. Choose cards
+        from the side menu.</p>
+    <dialog id="dashboard-board-title-dialog" aria-labelledby="dashboard-board-title-heading">
+        <h2 id="dashboard-board-title-heading">Rename board</h2>
+        <form id="dashboard-board-title-form">
+            <label for="dashboard-board-title">Board title</label>
+            <input id="dashboard-board-title" type="text" required autocomplete="off">
+            <p id="dashboard-board-title-error" role="status" aria-live="polite"></p>
+            <div>
+                <button type="submit">Save</button>
+                <button id="dashboard-board-title-cancel" type="button">Cancel</button>
+            </div>
+        </form>
+    </dialog>
+    <dialog id="dashboard-board-delete-dialog" aria-labelledby="dashboard-board-delete-heading"
+        aria-describedby="dashboard-board-delete-message">
+        <h2 id="dashboard-board-delete-heading">Delete board</h2>
+        <p id="dashboard-board-delete-message"></p>
+        <p id="dashboard-board-delete-error" role="alert"></p>
+        <button id="dashboard-board-delete-confirm" type="button">Delete board</button>
+        <button id="dashboard-board-delete-cancel" type="button">Cancel</button>
+    </dialog>
+    <div class="section" id="dashboard-board-panel" role="tabpanel">
         <span class="project" id="disclaimer">
             <svg fill="#444" width="16" height="16" xmlns="http://www.w3.org/2000/svg"
                 viewBox="0 0 576 512"><!--!Font Awesome Free 6.6.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2024 Fonticons, Inc.-->
@@ -158,6 +188,7 @@
         </span>
         {{> disclaimer}}
         {{> newsCard}}
+        {{> premiumFeaturesCard}}
 
         {{!-- <span class="project" id="Threefold" data-image="/img/tflogo.png"></span>
         {{> threefoldNodeCard}} --}}
@@ -169,7 +200,11 @@
         <span class="project" id="Stats" data-image="/img/stats.png"></span>
         {{> statsCards}}
 
-        <span class="project" id="Premium" data-text="Premium"></span>
+        <span class="project" id="Premium" data-text="Premium">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="#444" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                <path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z" />
+            </svg>
+        </span>
         {{> pbaasAddressBalanceCard}}
 
         {{> pbaasCards}}
@@ -181,7 +216,10 @@
     {{{updateScript}}}
     <div id="hint" class="hide">Hej</div>
 </body>
-<script src="main-004.js?version=1.0.15"></script>
-<script src="/verus-login.js?version=1.0.11"></script>
+<script src="/premium-access.js?version=1.0.0"></script>
+<script src="/dashboard-boards.js?version=1.0.4"></script>
+<script src="/card-order.js?version=1.0.2"></script>
+<script src="main-004.js?version=1.0.20"></script>
+<script src="/verus-login.js?version=1.0.16"></script>
 
 </html>

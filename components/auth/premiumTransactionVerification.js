@@ -13,8 +13,12 @@ export async function verifyPremiumTransaction({ apiUrl, invoiceServiceToken, tx
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
     const result = await response.json();
-    const data = result.data;
-    if (!response.ok || result.success !== true || data?.txid !== txid ||
+    if (!response.ok || result.success !== true) throw new Error('Invalid transaction verification response');
+    return validateTransactionVerification(result.data, txid);
+}
+
+function validateTransactionVerification(data, txid) {
+    if (data?.txid !== txid ||
         data.readOnly !== true || data.premiumActivated !== false || !paymentVerificationStatuses.includes(data.status) ||
         !Number.isSafeInteger(data.confirmations) || data.confirmations < 0 ||
         !Array.isArray(data.outputIndexes) ||
@@ -41,4 +45,35 @@ export async function verifyPremiumTransaction({ apiUrl, invoiceServiceToken, tx
         outputIndexes: data.outputIndexes, observedTip: data.observedTip,
         ...(data.blockHeight !== undefined ? { blockHeight: data.blockHeight, blockHash: data.blockHash } : {})
     };
+}
+
+export async function findPremiumPayment({ apiUrl, invoiceServiceToken, invoiceDeepLink, fetchImpl = fetch, signal }) {
+    if (!apiUrl || !invoiceServiceToken || typeof invoiceDeepLink !== 'string') {
+        throw new Error('Payment discovery is not configured');
+    }
+    const timeout = AbortSignal.timeout(120000);
+    const response = await fetchImpl(`${apiUrl.replace(/\/$/, '')}/invoices/find-payment`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${invoiceServiceToken}` },
+        body: JSON.stringify({ invoiceDeepLink }), signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    });
+    const result = await response.json();
+    const data = result.data;
+    if (!response.ok || result.success !== true || data?.readOnly !== true || data.premiumActivated !== false ||
+        !['matched', 'not_found', 'ambiguous', 'expired'].includes(data.status) ||
+        typeof data.observedTip !== 'string' || !/^[a-f0-9]{64}$/.test(data.observedTip) ||
+        (data.status === 'matched' ? !data.payment : data.payment !== null)) {
+        throw new Error('Invalid payment discovery response');
+    }
+    if (data.payment) {
+        if (typeof data.payment.txid !== 'string' || !/^[a-f0-9]{64}$/.test(data.payment.txid)) {
+            throw new Error('Invalid discovered transaction');
+        }
+        const payment = validateTransactionVerification(data.payment, data.payment.txid);
+        if (!['matched_confirmed', 'matched_unconfirmed'].includes(payment.status) || payment.outputIndexes.length !== 1 ||
+            payment.observedTip !== data.observedTip || (payment.status === 'matched_confirmed' && !payment.blockHash)) {
+            throw new Error('Invalid discovered payment evidence');
+        }
+        return { status: data.status, payment };
+    }
+    return { status: data.status, payment: null };
 }

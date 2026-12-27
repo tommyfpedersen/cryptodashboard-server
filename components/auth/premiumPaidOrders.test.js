@@ -36,12 +36,48 @@ function fixture() {
             records.set(key, value); return 'OK';
         },
         async eval(script, { keys, arguments: args }) {
+            if (script.includes('order.removedAt = tonumber(ARGV[3])')) {
+                if (records.get(keys[1]) !== args[1]) return [-3, 'lease'];
+                const value = records.get(keys[0]);
+                if (!value) return [-2, 'missing'];
+                const order = JSON.parse(value);
+                const ledger = JSON.parse(records.get(keys[2]) ?? '{}');
+                if (order.iaddress !== args[0] || order.candidate || Object.hasOwn(ledger, order.orderId) ||
+                    (!order.invoice && Number(args[2]) - order.priceTimestampMs <= 300000)) return [-1, 'paid'];
+                if (order.removedAt !== undefined) return [0, value];
+                order.removedAt = Number(args[2]);
+                records.set(keys[0], JSON.stringify(order));
+                return [1, JSON.stringify(order)];
+            }
+            if (script.includes('order.candidate = {txid=')) {
+                const order = JSON.parse(records.get(keys[0]));
+                if (order.iaddress !== args[0]) return [-2, 'owner'];
+                const claimed = records.get(keys[1]);
+                if (claimed && claimed !== order.orderId) return [-1, 'claimed'];
+                delete order.removedAt;
+                order.candidate = { txid: args[1], outputIndex: Number(args[2]) };
+                records.set(keys[0], JSON.stringify(order));
+                records.set(keys[1], order.orderId);
+                return [1, JSON.stringify(order)];
+            }
+            if (!script.includes('cjson.decode')) {
+                if (records.get(keys[0]) !== args[0]) return 0;
+                return records.delete(keys[0]) ? 1 : 0;
+            }
             const incoming = JSON.parse(args[0]);
+            if (keys[1]) {
+                if (records.get(keys[1]) !== args[1]) return [-3, 'lease'];
+                for (const key of keys.slice(2)) {
+                    const previous = records.has(key) ? JSON.parse(records.get(key)) : null;
+                    if (!previous || previous.iaddress !== incoming.iaddress || previous.candidate !== null) return [-3, 'payment'];
+                }
+            }
             const existing = records.get(keys[0]);
             if (existing) {
                 const previous = JSON.parse(existing);
                 if (previous.iaddress !== incoming.iaddress) return [-1, 'owner'];
-                if (previous.invoice !== null) return [0, existing];
+                if (previous.removedAt !== undefined) return [-4, 'removed'];
+                if (!script.includes('previous.invoice ~= cjson.null') || previous.invoice !== null) return [0, existing];
                 if (previous.amountSatoshis !== incoming.amountSatoshis ||
                     previous.priceTimestampMs !== incoming.priceTimestampMs) return [-2, 'quote'];
             }
@@ -50,6 +86,80 @@ function fixture() {
         } };
     return { store: createPremiumPaidOrderStore(client), client, records, orders, owner, now, ledgerKey, ledger, duration, saveOrder };
 }
+
+test('checkout leases are owner-scoped and stale holders cannot release another issuer', async () => {
+    const f = fixture();
+    const token = 'a'.repeat(32);
+    const replacement = 'b'.repeat(32);
+    assert.equal(await f.store.acquireCheckoutLease(f.owner, token), true);
+    assert.equal(await f.store.acquireCheckoutLease(f.owner, replacement), false);
+    assert.equal(await f.store.acquireCheckoutLease('another-owner', replacement), true);
+    const key = `premium:paid-checkouts:${createHash('sha256').update(f.owner).digest('hex')}`;
+    f.records.set(key, replacement);
+    await f.store.releaseCheckoutLease(f.owner, token);
+    assert.equal(f.records.get(key), replacement);
+    await f.store.releaseCheckoutLease(f.owner, replacement);
+    assert.equal(f.records.has(key), false);
+});
+
+test('quote and invoice writes reject lease loss or a newly recorded predecessor payment', async () => {
+    const f = fixture();
+    const token = 'a'.repeat(32);
+    const previous = { ...f.orders[0], candidate: null, latestCheck: null };
+    const issued = { ...previous, orderId: `paid-${'c'.repeat(32)}`, priceTimestampMs: f.now,
+        invoice: { ...previous.invoice, orderId: `paid-${'c'.repeat(32)}` } };
+    const quote = { ...issued, invoice: null, priceTimestampMs: f.now };
+    const checkout = { token, checkedOrderIds: [previous.orderId] };
+    f.records.set(`premium:paid-orders:${previous.orderId}`, JSON.stringify(previous));
+    await assert.rejects(f.store.prepare(quote, checkout), /Checkout changed/);
+    assert.equal(await f.store.get(quote.orderId), null);
+    await f.store.acquireCheckoutLease(f.owner, token);
+    await f.store.prepare(quote, checkout);
+    f.saveOrder(f.orders[0]);
+    await assert.rejects(f.store.saveIssued(issued, checkout), /Checkout changed/);
+    assert.equal((await f.store.get(quote.orderId)).invoice, null);
+    f.records.set(`premium:paid-orders:${previous.orderId}`, JSON.stringify(previous));
+    const key = `premium:paid-checkouts:${createHash('sha256').update(f.owner).digest('hex')}`;
+    f.records.set(key, 'b'.repeat(32));
+    await assert.rejects(f.store.saveIssued(issued, checkout), /Checkout changed/);
+    f.records.set(key, token);
+    assert.deepEqual(await f.store.saveIssued(issued, checkout), issued);
+});
+
+test('removal hides an unpaid order while retaining its invoice for replacement checks and later payment recovery', async () => {
+    const f = fixture();
+    const order = { ...f.orders[1], candidate: null, latestCheck: null };
+    f.records.set(`premium:paid-orders:${order.orderId}`, JSON.stringify(order));
+    const token = 'a'.repeat(32);
+    await f.store.acquireCheckoutLease(f.owner, token);
+    const removed = await f.store.removeUnpaidOrder(order, token, f.now);
+    assert.deepEqual(removed.invoice, order.invoice);
+    assert.equal(removed.removedAt, f.now);
+    assert.equal((await f.store.getAccount(f.owner, f.now)).pendingOrders.length, 0);
+    assert.equal((await f.store.getAccount(f.owner, f.now, { includeRemoved: true })).pendingOrders.length, 1);
+    assert.equal((await f.store.removeUnpaidOrder(removed, token, f.now + 1)).removedAt, f.now);
+    await assert.rejects(f.store.prepare({ ...order, invoice: null, priceTimestampMs: f.now }), /removed/);
+    await assert.rejects(f.store.saveIssued(order), /removed/);
+    const recovered = await f.store.recordCandidate(removed, { readOnly: true, premiumActivated: false,
+        status: 'matched_unconfirmed', txid: f.orders[1].candidate.txid, outputIndexes: [1] });
+    assert.equal(recovered.removedAt, undefined);
+    assert.equal((await f.store.getAccount(f.owner, f.now)).pendingOrders.length, 1);
+});
+
+test('removal cannot hide a paid or newly recorded order and requires the current checkout lease', async () => {
+    const f = fixture();
+    const token = 'a'.repeat(32);
+    await f.store.acquireCheckoutLease(f.owner, token);
+    await assert.rejects(f.store.removeUnpaidOrder(f.orders[0], token, f.now), /cannot be removed/);
+    const granted = { ...f.orders[0], candidate: null, latestCheck: null };
+    f.records.set(`premium:paid-orders:${granted.orderId}`, JSON.stringify(granted));
+    await assert.rejects(f.store.removeUnpaidOrder(granted, token, f.now), /cannot be removed/);
+    const unpaid = { ...f.orders[1], candidate: null, latestCheck: null };
+    await assert.rejects(f.store.removeUnpaidOrder(unpaid, token, f.now), /cannot be removed/);
+    f.records.set(`premium:paid-orders:${unpaid.orderId}`, JSON.stringify(unpaid));
+    await assert.rejects(f.store.removeUnpaidOrder(unpaid, 'b'.repeat(32), f.now), /Checkout changed/);
+    assert.equal((await f.store.get(unpaid.orderId)).removedAt, undefined);
+});
 
 test('premium access needs six fresh confirmations and is suspended for reorgs or unavailable checks', async () => {
     const f = fixture();
@@ -126,7 +236,7 @@ test('missing reservations and corrupt ledgers fail explicitly rather than grant
     await assert.rejects(f.store.getAccess(f.owner, f.now), /storage is unavailable/);
 });
 
-test('payable quotes round up exact native units and reject stale, future or malformed cache timestamps', async t => {
+test('preview and monthly quotes round up exact native units and reject stale, future or malformed cache timestamps', async t => {
     t.mock.method(Date, 'now', () => 1000000);
     const cache = { cacheTimestampMs: 700000, allCurrenciesFromBaskets: [
         { blockchain: 'VRSC', currencyReserve: { nativeCurrencyName: 'VRSC', nativeCurrencyBasePrice: 3 } }
@@ -134,8 +244,50 @@ test('payable quotes round up exact native units and reject stale, future or mal
     const quote = await getPremiumQuote(async () => cache);
     assert.equal(quote.amountVrsc, '0.03333334');
     assert.equal(quote.amountSatoshis, '3333334');
+    const monthly = await getPremiumQuote(async () => ({
+        ...cache, allCurrenciesFromBaskets: [
+            { blockchain: 'VRSC', currencyReserve: { nativeCurrencyName: 'VRSC', nativeCurrencyBasePrice: 7 } }
+        ]
+    }), '9.00');
+    assert.equal(monthly.amountVrsc, '1.28571429');
+    assert.equal(monthly.amountSatoshis, '128571429');
     for (const timestamp of [699999, 1000001, '1000000']) {
         await assert.rejects(getPremiumQuote(async () => ({ ...cache, cacheTimestampMs: timestamp })), /price cache/);
+        await assert.rejects(getPremiumQuote(async () => ({ ...cache, cacheTimestampMs: timestamp }), '9.00'), /price cache/);
+    }
+});
+
+test('monthly grants extend legacy purchases by exactly 30 days and preserve their original history', async () => {
+    const f = fixture();
+    f.orders[1].priceUsd = '9.00';
+    f.orders[1].durationDays = 30;
+    f.saveOrder(f.orders[1]);
+    const endsAt = f.now + f.duration + 30 * 86400000;
+    f.ledger[f.orders[1].orderId] = { startsAt: f.now + f.duration, endsAt };
+    f.records.set(f.ledgerKey, JSON.stringify(f.ledger));
+    const account = await f.store.getAccount(f.owner, f.now);
+    assert.equal(account.expiresAt, endsAt);
+    assert.equal(account.remainingSeconds, 32 * 86400);
+    assert.deepEqual(account.history.map(entry => entry.priceUsd), ['9.00', '0.10']);
+    assert.equal(account.history[1].endsAt - account.history[1].startsAt, f.duration);
+    f.orders[1].latestCheck.confirmations = 5;
+    f.saveOrder(f.orders[1]);
+    assert.equal((await f.store.getAccess(f.owner, f.now)).expiresAt, f.now + f.duration);
+    assert.equal(f.records.get(f.ledgerKey), JSON.stringify(f.ledger));
+});
+
+test('grants must match their frozen plan and unsupported price-duration combinations are rejected', async () => {
+    const f = fixture();
+    f.ledger[f.orders[0].orderId].endsAt = f.now + 30 * 86400000;
+    f.records.set(f.ledgerKey, JSON.stringify(f.ledger));
+    await assert.rejects(f.store.getAccess(f.owner, f.now), /Invalid premium grant/);
+    f.orders[0].priceUsd = '9.00';
+    f.orders[0].durationDays = 30;
+    f.saveOrder(f.orders[0]);
+    assert.equal((await f.store.getAccess(f.owner, f.now)).expiresAt, f.now + 30 * 86400000);
+    for (const [priceUsd, durationDays] of [['9.00', 2], ['0.10', 30], ['1.50', 30]]) {
+        f.saveOrder({ ...f.orders[0], priceUsd, durationDays });
+        await assert.rejects(f.store.getAccess(f.owner, f.now), /Invalid payable premium order/);
     }
 });
 

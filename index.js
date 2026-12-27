@@ -459,12 +459,24 @@ app.use(express.static(path.join(__dirname, 'public'), {
 const server = app.listen(PORT, () => {
   console.log(`Example app listening on port ${PORT}`)
   if (process.env.PREMIUM_PAYMENT_RECHECKS_ENABLED === 'true') {
-    const stopRechecks = startPremiumPaymentRechecks({ store: premiumOrderStore,
-      ...(process.env.PREMIUM_CHECKOUT_ENABLED === 'true' ? { paidOrderStore: premiumPaidOrderStore } : {}) });
-    server.once('close', () => { void stopRechecks(); });
-    console.log(process.env.PREMIUM_CHECKOUT_ENABLED === 'true'
-      ? 'Premium monitoring and new payable-order activation enabled'
-      : 'Premium payment rechecks enabled; premium activation remains disabled');
+    let stopRechecks;
+    const startRechecks = () => {
+      stopRechecks = startPremiumPaymentRechecks({ store: premiumOrderStore,
+        ...(process.env.PREMIUM_CHECKOUT_ENABLED === 'true' ? { paidOrderStore: premiumPaidOrderStore } : {}) });
+      console.log(process.env.PREMIUM_CHECKOUT_ENABLED === 'true'
+        ? 'Premium monitoring and new payable-order activation enabled'
+        : 'Premium payment rechecks enabled; premium activation remains disabled');
+    };
+    server.once('close', () => {
+      redisClient.off('ready', startRechecks);
+      if (stopRechecks) void stopRechecks();
+    });
+    if (redisClient.isReady) {
+      startRechecks();
+    } else {
+      console.log('Premium payment rechecks waiting for Redis to become ready');
+      redisClient.once('ready', startRechecks);
+    }
   }
 })
 
