@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getBlock, getBlockData, getCurrencyState, getDetailedHealth, getMiningInfo } from './api.js';
+import { getAddressCurrencyBalances, getBlock, getBlockData, getCurrencyState, getDetailedHealth, getMiningInfo } from './api.js';
 import { checkAllNetworksStatus, filterOfflineNetworks } from '../pbaas/networkStatus.js';
 import { getAllPbaas } from '../pbaas/pbaas.js';
 import { getPbaasConfig } from '../pbaas/pbaasConfig.js';
@@ -8,6 +8,28 @@ import { getAllCurrenciesFromBaskets } from '../currencies/currencies.js';
 import { getCurrenciesConfig } from '../currencies/currenciesConfig.js';
 
 const baseUrl = 'http://localhost:9009/';
+
+test('address balance requests stay pending until the 30-second timeout and then fail explicitly', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(AbortSignal, 'timeout', delay => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), delay);
+        return controller.signal;
+    });
+    let signal;
+    const lookup = getAddressCurrencyBalances(baseUrl, 'vrsc', 'Alice@', {
+        fetchImpl: (_url, options) => new Promise((_resolve, reject) => {
+            signal = options.signal;
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+        })
+    });
+    const failure = assert.rejects(lookup, { name: 'TimeoutError' });
+    t.mock.timers.tick(29999);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    await failure;
+    assert.equal(signal.aborted, true);
+});
 
 test('HTTP 200 fetch-failed responses return null, including block requests', async (t) => {
     const warnings = [];

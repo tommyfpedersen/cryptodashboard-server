@@ -48,7 +48,7 @@ export async function lookupPbaasAddressBalance(address, { networks = getPbaasCo
             try {
                 const url = new URL(`${source.networkId}/multichain/getcurrency/${encodeURIComponent(currencyId)}`,
                     source.rpcBaseUrl.endsWith('/') ? source.rpcBaseUrl : `${source.rpcBaseUrl}/`);
-                const response = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(5000) });
+                const response = await fetchImpl(url.toString(), { signal: AbortSignal.timeout(30000) });
                 if (!response.ok) throw new Error(`Currency lookup returned HTTP ${response.status}`);
                 const payload = await response.json();
                 const name = payload?.result?.fullyqualifiedname || payload?.result?.name;

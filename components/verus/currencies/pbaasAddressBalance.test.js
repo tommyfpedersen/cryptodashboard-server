@@ -70,6 +70,34 @@ test('all configured chains are searched and currencies group by ID with exact t
     assert.ok(fixture.requests.every(({ options }) => options.signal instanceof AbortSignal));
 });
 
+test('currency names wait 30 seconds before timing out without discarding balances', async (t) => {
+    t.mock.method(console, 'warn', () => {});
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    t.mock.method(AbortSignal, 'timeout', delay => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('Timed out', 'TimeoutError')), delay);
+        return controller.signal;
+    });
+    let signal;
+    const lookup = lookupPbaasAddressBalance('Alice@', {
+        networks: [networks[0]],
+        fetchImpl: (url, options) => url.includes('getaddressbalance')
+            ? Response.json({ result: { currencybalance: { [vrsc]: 1 } } })
+            : new Promise((_resolve, reject) => {
+                signal = options.signal;
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            })
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(29999);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    const result = await lookup;
+    assert.equal(result.namesUnavailable, true);
+    assert.equal(result.currencies[0].currencyName, vrsc);
+    assert.equal(result.currencies[0].total, '1.00000000');
+});
+
 test('unavailable or malformed chains are excluded explicitly and missing currency names retain balances by ID', async (t) => {
     t.mock.method(console, 'warn', () => {});
     for (const badBalance of [
